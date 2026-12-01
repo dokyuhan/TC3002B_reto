@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 
+from src.features.markov import sequence_to_transition_matrix
+from src.models.cnn_numpy import NumpyCnnClassifier
 from src.models.registry import (
     DIAGNOSTIC_SMOOTHING_ALPHA,
     TASK_AI_PLAGIARISM,
@@ -88,6 +91,45 @@ class LoadedAiPlagiarismModel:
         return self.spec.supported_languages
 
 
+class CnnAiPlagiarismScorer:
+    """Adapter exposing a 1 channel `NumpyCnnClassifier` through `AiPlagiarismScorer`."""
+
+    def __init__(
+        self,
+        classifier: NumpyCnnClassifier,
+        num_states: int,
+        smoothing_alpha: float = 0.0,
+    ) -> None:
+        if not isinstance(classifier, NumpyCnnClassifier):
+            raise TypeError(f"Expected NumpyCnnClassifier, got {type(classifier).__name__}")
+        if classifier.in_channels != 1:
+            raise ValueError(
+                f"AI plagiarism CNN expects 1 input channel, got {classifier.in_channels}"
+            )
+        if classifier.n_states != num_states:
+            raise ValueError(
+                f"CNN n_states mismatch: artifact has {classifier.n_states}, expected {num_states}"
+            )
+        alpha = float(smoothing_alpha)
+        if not math.isfinite(alpha) or alpha < 0.0:
+            raise ValueError(f"smoothing_alpha must be finite and >= 0.0, got {smoothing_alpha}")
+        self.classifier = classifier
+        self.num_states = int(num_states)
+        self.smoothing_alpha = alpha
+
+    def predict_proba(self, features: SingleFileFeatures) -> float:
+        """Score a single code unit using its configured Markov transition matrix."""
+        if abs(self.smoothing_alpha - features.diagnostic_smoothing_alpha) < 1e-12:
+            matrix = features.transition_matrix
+        else:
+            matrix = sequence_to_transition_matrix(
+                features.states,
+                num_states=self.num_states,
+                smoothing_alpha=self.smoothing_alpha,
+            )
+        return float(self.classifier.predict_one(matrix))
+
+
 AiPlagiarismScorerLoader = Callable[[Path, ModelSpec], AiPlagiarismScorer]
 _AI_PLAGIARISM_LOADERS: dict[str, AiPlagiarismScorerLoader] = {}
 
@@ -95,6 +137,18 @@ _AI_PLAGIARISM_LOADERS: dict[str, AiPlagiarismScorerLoader] = {}
 def register_ai_plagiarism_loader(kind: str, loader: AiPlagiarismScorerLoader) -> None:
     """Register a loader function for a single file `ai_plagiarism` model kind."""
     _AI_PLAGIARISM_LOADERS[str(kind).strip().lower()] = loader
+
+
+def _load_cnn_ai_plagiarism_scorer(artifact_path: Path, spec: ModelSpec) -> AiPlagiarismScorer:
+    classifier = NumpyCnnClassifier.load(artifact_path, expected_in_channels=1)
+    return CnnAiPlagiarismScorer(
+        classifier=classifier,
+        num_states=spec.num_states,
+        smoothing_alpha=spec.smoothing_alpha,
+    )
+
+
+register_ai_plagiarism_loader("cnn", _load_cnn_ai_plagiarism_scorer)
 
 
 def load_ai_plagiarism_scorer(model_dir: Path, spec: ModelSpec) -> AiPlagiarismScorer:

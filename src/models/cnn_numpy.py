@@ -51,9 +51,16 @@ def _adaptive_avg_pool(x: np.ndarray, size: int) -> np.ndarray:
 
 
 class NumpyCnnClassifier:
-    """Pairwise plagiarism CNN evaluated strictly in NumPy."""
+    """Markov transition matrix CNN evaluated strictly in NumPy (1 or 3 input channels)."""
 
-    def __init__(self, weights: dict[str, np.ndarray], n_states: int, pool_size: int = 4) -> None:
+    def __init__(
+        self,
+        weights: dict[str, np.ndarray],
+        n_states: int,
+        pool_size: int = 4,
+        *,
+        expected_in_channels: int | None = None,
+    ) -> None:
         """Validate weight tensor shapes and store geometry for inference."""
         missing = [k for k in _WEIGHT_KEYS if k not in weights]
         if missing:
@@ -67,11 +74,16 @@ class NumpyCnnClassifier:
                 f"n_states and pool_size must be >= 1, got {self.n_states}, {self.pool_size}"
             )
 
-        self._validate_weight_shapes()
+        self._validate_weight_shapes(expected_in_channels=expected_in_channels)
         self.in_channels = int(self.weights["conv1_w"].shape[1])
 
     @classmethod
-    def load(cls, path: str | Path) -> NumpyCnnClassifier:
+    def load(
+        cls,
+        path: str | Path,
+        *,
+        expected_in_channels: int | None = None,
+    ) -> NumpyCnnClassifier:
         """Load weights exported by `model_training/export_numpy.py`."""
         with np.load(path, allow_pickle=False) as data:
             missing_weights = [k for k in _WEIGHT_KEYS if k not in data.files]
@@ -81,10 +93,15 @@ class NumpyCnnClassifier:
             if missing_meta:
                 raise ValueError(f"Missing CNN metadata keys: {missing_meta}")
             weights = {k: data[k] for k in _WEIGHT_KEYS}
-            return cls(weights, n_states=int(data["n_states"]), pool_size=int(data["pool_size"]))
+            return cls(
+                weights,
+                n_states=int(data["n_states"]),
+                pool_size=int(data["pool_size"]),
+                expected_in_channels=expected_in_channels,
+            )
 
     def predict_logits(self, x: np.ndarray) -> np.ndarray:
-        """Run the CNN on `(N, 3, K, K)` inputs and return logits of shape `(N,)`."""
+        """Run the CNN on `(N, C, K, K)` inputs and return logits of shape `(N,)`."""
         x = np.asarray(x, dtype=np.float32)
         if x.ndim != 4 or x.shape[1:] != (self.in_channels, self.n_states, self.n_states):
             raise ValueError(
@@ -103,12 +120,32 @@ class NumpyCnnClassifier:
         return (x @ w["fc2_w"].T + w["fc2_b"]).reshape(-1)
 
     def predict_proba_tensor(self, x: np.ndarray) -> np.ndarray:
-        """Return `P(plagiarism)` for `(N, 3, K, K)` inputs in the supplied `(A, B)` order."""
+        """Return positive class probabilities for `(N, C, K, K)` inputs."""
         logits = self.predict_logits(x).astype(np.float64)
         return np.asarray(expit(logits), dtype=np.float64)
 
+    def predict_matrices(self, matrices: np.ndarray) -> np.ndarray:
+        """Return `P(AI)` for a batch of `(N, K, K)` single function transition matrices."""
+        if self.in_channels != 1:
+            raise ValueError(f"predict_matrices requires a 1-channel CNN, got {self.in_channels}")
+        mats = np.asarray(matrices, dtype=np.float32)
+        if mats.ndim != 3 or mats.shape[1:] != (self.n_states, self.n_states):
+            raise ValueError(
+                f"Expected (N, {self.n_states}, {self.n_states}) array, got {mats.shape}"
+            )
+        if mats.shape[0] == 0:
+            return np.empty((0,), dtype=np.float64)
+        return self.predict_proba_tensor(mats[:, np.newaxis, :, :])
+
+    def predict_one(self, matrix: np.ndarray) -> float:
+        """Return `P(AI)` for one `(K, K)` transition matrix."""
+        mat = np.asarray(matrix, dtype=np.float32)
+        return float(self.predict_matrices(mat[np.newaxis, ...])[0])
+
     def predict_pairs(self, p_a: np.ndarray, p_b: np.ndarray) -> np.ndarray:
         """Return permutation symmetric `P(plagiarism)` for batches of `(N, K, K)` matrices."""
+        if self.in_channels != 3:
+            raise ValueError(f"predict_pairs requires a 3-channel CNN, got {self.in_channels}")
         p_a = np.asarray(p_a, dtype=np.float32)
         p_b = np.asarray(p_b, dtype=np.float32)
         if (
@@ -131,13 +168,17 @@ class NumpyCnnClassifier:
         """Return permutation symmetric `P(plagiarism)` for one pair of `(K, K)` matrices."""
         return float(self.predict_pairs(p_a[np.newaxis], p_b[np.newaxis])[0])
 
-    def _validate_weight_shapes(self) -> None:
+    def _validate_weight_shapes(self, *, expected_in_channels: int | None = None) -> None:
         w = self.weights
         if w["conv1_w"].ndim != 4 or w["conv1_w"].shape[2:] != (3, 3):
             raise ValueError(f"Invalid conv1_w shape: {w['conv1_w'].shape}")
         c1, in_ch = int(w["conv1_w"].shape[0]), int(w["conv1_w"].shape[1])
-        if in_ch != 3:
-            raise ValueError(f"Expected a 3-channel CNN, got {in_ch} channels")
+        if in_ch < 1:
+            raise ValueError(f"Expected >= 1 input channels, got {in_ch}")
+        if expected_in_channels is not None and in_ch != int(expected_in_channels):
+            raise ValueError(
+                f"Expected a {expected_in_channels}-channel CNN, got {in_ch} channels"
+            )
         if w["conv1_b"].shape != (c1,):
             raise ValueError(f"Invalid conv1_b shape: expected ({c1},), got {w['conv1_b'].shape}")
 

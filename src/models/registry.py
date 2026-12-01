@@ -137,6 +137,10 @@ class CnnPairwiseScorer:
     ) -> None:
         if not isinstance(classifier, NumpyCnnClassifier):
             raise TypeError(f"Expected NumpyCnnClassifier, got {type(classifier).__name__}")
+        if classifier.in_channels != 3:
+            raise ValueError(
+                f"Pairwise CNN expects 3 input channels, got {classifier.in_channels}"
+            )
         if classifier.n_states != num_states:
             raise ValueError(
                 f"CNN n_states mismatch: artifact has {classifier.n_states}, expected {num_states}"
@@ -316,7 +320,7 @@ def load_scorer(model_dir: Path, spec: ModelSpec) -> PairwiseScorer:
         )
 
     if spec.kind == "cnn":
-        classifier = NumpyCnnClassifier.load(artifact_path)
+        classifier = NumpyCnnClassifier.load(artifact_path, expected_in_channels=3)
         return CnnPairwiseScorer(
             classifier=classifier,
             num_states=spec.num_states,
