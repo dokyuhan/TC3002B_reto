@@ -100,12 +100,13 @@ def test_ai_plagiarism_ui_sample_selection_caching_and_input_note_rendering() ->
         ) as mock_post,
     ):
         at = AppTest.from_file(APP_PATH, default_timeout=10).run()
-        at.sidebar.selectbox(key="detection_mode_selector").select("AI Plagiarism").run()
+        assert at.session_state["detection_mode_selector"] == "AI Plagiarism"
         assert mock_post.call_count == 0
 
         at.sidebar.selectbox(key="ai_source_selector").select("Qwen2.5-Coder 32B").run()
         assert mock_post.call_count == 1
         assert mock_post.call_args.args[0].endswith("/predict/ai_plagiarism")
+        assert mock_post.call_args.kwargs["json"]["operating_mode"] == "balanced"
         assert any("top level type" in md.value for md in at.markdown)
         captions = [cap.value.lower() for cap in at.caption]
         assert not any("statistical signal" in cap for cap in captions)
@@ -117,6 +118,11 @@ def test_ai_plagiarism_ui_sample_selection_caching_and_input_note_rendering() ->
         # Rerunning without input change reuses cached AI prediction
         at.run()
         assert mock_post.call_count == 1
+
+        # Switching sensitivity to low_fpr triggers a new prediction with operating_mode="low_fpr"
+        at.sidebar.selectbox(key="ai_operating_mode_selector").select("low_fpr").run()
+        assert mock_post.call_count == 2
+        assert mock_post.call_args.kwargs["json"]["operating_mode"] == "low_fpr"
 
 
 def test_mode_round_trip_preserves_widget_state_in_both_modes() -> None:
@@ -151,6 +157,7 @@ def test_mode_round_trip_preserves_widget_state_in_both_modes() -> None:
         patch("httpx.post", side_effect=_route_post),
     ):
         at = AppTest.from_file(APP_PATH, default_timeout=10).run()
+        at.sidebar.selectbox(key="detection_mode_selector").select("Pairwise Plagiarism").run()
         at.sidebar.selectbox(key="source_selector").select("ConPlag: Plagiarized (sample)").run()
         saved_code_a = at.session_state["code_a"]
         assert saved_code_a.strip()

@@ -34,6 +34,10 @@ MODE_PAIRWISE_PLAGIARISM = "Pairwise Plagiarism"
 MODE_AI_PLAGIARISM = "AI Plagiarism"
 UPLOAD_SOURCE_LABEL = "Upload Input"
 MANUAL_SOURCE_LABEL = "Manual Input"
+AI_OPERATING_MODE_LABELS = {
+    "balanced": "Balanced",
+    "low_fpr": "Fewer false alarms",
+}
 
 DIFF2HTML_CSS_URL = (
     "https://cdn.jsdelivr.net/npm/diff2html@3.4.51/bundles/css/diff2html.min.css"
@@ -441,7 +445,9 @@ def build_diff2html_document(unified_diff: str) -> str:
 def _init_session_state() -> None:
     """Initialize session state keys on first page load."""
     if "detection_mode_selector" not in st.session_state:
-        st.session_state["detection_mode_selector"] = MODE_PAIRWISE_PLAGIARISM
+        st.session_state["detection_mode_selector"] = MODE_AI_PLAGIARISM
+    if "ai_operating_mode_selector" not in st.session_state:
+        st.session_state["ai_operating_mode_selector"] = "balanced"
     if "source_selector" not in st.session_state:
         st.session_state["source_selector"] = UPLOAD_SOURCE_LABEL
     if "code_a" not in st.session_state:
@@ -794,7 +800,7 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
 
         detection_mode = st.selectbox(
             "Detection Mode",
-            options=[MODE_PAIRWISE_PLAGIARISM, MODE_AI_PLAGIARISM],
+            options=[MODE_AI_PLAGIARISM, MODE_PAIRWISE_PLAGIARISM],
             key="detection_mode_selector",
             filter_mode=None,
         )
@@ -860,6 +866,18 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                         "ai_last_upload",
                         file_types=[upload_ext],
                     )
+                st.selectbox(
+                    "Sensitivity",
+                    options=["balanced", "low_fpr"],
+                    key="ai_operating_mode_selector",
+                    format_func=lambda mode: AI_OPERATING_MODE_LABELS.get(mode, mode),
+                    help=(
+                        "Balanced maximizes balanced accuracy; Fewer false alarms limits "
+                        "human code flagged as AI to <= 5% on validation."
+                    ),
+                    filter_mode=None,
+                    persist_state="session",
+                )
 
     return detection_mode, language, selected_model_id, is_green, ai_health
 
@@ -1254,7 +1272,8 @@ def _run_ai_analysis_into_slots(
         heatmap_slot.caption("Add Code to view the heatmap.")
         return
 
-    predict_key = (model_id, language, "balanced", _content_hash(submission_code))
+    operating_mode = str(st.session_state.get("ai_operating_mode_selector", "balanced"))
+    predict_key = (model_id, language, operating_mode, _content_hash(submission_code))
     if predict_key == st.session_state.get("ai_last_predict_key"):
         cached_result = st.session_state.get("ai_last_result")
         if cached_result is not None:
@@ -1272,7 +1291,7 @@ def _run_ai_analysis_into_slots(
                 api_url=API_URL,
                 code=submission_code,
                 language=language,
-                operating_mode="balanced",
+                operating_mode=operating_mode,
                 model=model_id,
             )
             if result is not None:
