@@ -1,26 +1,22 @@
-flowchart TD
-    subgraph Training["Offline training (model_training/)"]
-        R1["HumanVsAICode Raw Functions Per Language"] --> R2["Sampling, Shortcut Filters And Block Split"]
-        R2 --> R3["Markov Matrices And Class Weighted PyTorch Training"]
-        R3 --> R4["Exported Numpy Weights And Thresholds"]
+flowchart LR
+    subgraph Training["Offline training (scripts/, model_training/)"]
+        T1["1. Dataset: HumanVsAICode functions"] --> T2["2. Sampling: Filter and block split"]
+        T2 --> T3["3. Parser: Extract 40 AST states"]
+        T3 --> T4["4. Features: Build 40x40 Markov matrix"]
+        T4 --> T5["5. Training: Fit PyTorch CNN"]
+        T5 --> T6["6. Export: Save weights and thresholds"]
     end
 
-    subgraph Ingestion
-        A1["One Java Or Python Function"] --> B1["Class Wrapper And Tree Sitter AST Parser"]
-        B1 --> D1["Node Type State Mapper (40 States Per Language)"]
+    subgraph Runtime["Runtime inference (ui/, src/)"]
+        R1["1. UI: Submit 1 function"] --> R2["2. API: POST /predict"]
+        R2 --> R3["3. Validation: Check single function"]
+        R3 --> R4["4. Parser: Extract 40 AST states"]
+        R4 --> R5["5. Features: Build 40x40 Markov matrix"]
+        R5 --> R6["6. Model: Run NumPy CNN"]
+        R6 --> R7["7. Decision: Apply threshold"]
+        R7 --> R8["8. UI: Render score and matrix"]
     end
 
-    subgraph FeaturePipeline["Feature Extraction"]
-        D1 --> E1["1st Order Markov Transition Matrix 40x40"]
-    end
-
-    subgraph ModelingEngine["Modeling"]
-        E1 --> G1["Per Language CNN Forward Pass In Numpy"]
-        R4 --> G1
-        G1 --> G2["AI Probability And Sensitivity Threshold"]
-    end
-
-    subgraph ServiceLayer["Presentation"]
-        G2 --> H1["FastAPI Inference Service"]
-        H1 --> I1["Streamlit Interactive Dashboard"]
-    end
+    T6 -.->|state_names| R4
+    T6 -.->|weights| R6
+    T6 -.->|thresholds| R7
