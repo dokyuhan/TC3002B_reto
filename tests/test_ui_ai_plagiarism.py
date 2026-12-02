@@ -107,7 +107,12 @@ def test_ai_plagiarism_ui_sample_selection_caching_and_input_note_rendering() ->
         assert mock_post.call_count == 1
         assert mock_post.call_args.args[0].endswith("/predict/ai_plagiarism")
         assert any("top level type" in md.value for md in at.markdown)
-        assert any("statistical signal" in cap.value.lower() for cap in at.caption)
+        captions = [cap.value.lower() for cap in at.caption]
+        assert not any("statistical signal" in cap for cap in captions)
+        assert not any("expected label" in cap for cap in captions)
+        assert not any("getremainingpath" in cap for cap in captions)
+        verdict_metrics = [m.value for m in at.metric if m.label == "Verdict"]
+        assert verdict_metrics == ["AI"]
 
         # Rerunning without input change reuses cached AI prediction
         at.run()

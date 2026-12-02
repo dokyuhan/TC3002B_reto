@@ -34,10 +34,6 @@ MODE_PAIRWISE_PLAGIARISM = "Pairwise Plagiarism"
 MODE_AI_PLAGIARISM = "AI Plagiarism"
 UPLOAD_SOURCE_LABEL = "Upload Input"
 MANUAL_SOURCE_LABEL = "Manual Input"
-AI_TRIAGE_DISCLAIMER = (
-    "Statistical signal based only on AST structural transitions (comments and formatting are ignored). "
-    "Use for human review triage only, never as standalone proof of authorship."
-)
 
 DIFF2HTML_CSS_URL = (
     "https://cdn.jsdelivr.net/npm/diff2html@3.4.51/bundles/css/diff2html.min.css"
@@ -829,10 +825,6 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                         "ai_baseline_hash",
                         "ai_last_upload",
                     )
-                elif selected_ai_source in AI_DEMO_SAMPLES:
-                    sample = AI_DEMO_SAMPLES[selected_ai_source]
-                    st.caption(sample["description"])
-                    st.caption(f"Expected label: **{sample['expected_label']}**")
 
     return detection_mode, language, selected_model_id, is_green, ai_health
 
@@ -950,12 +942,11 @@ def _render_ai_kpi_panel(
         _render_verdict_kpi(
             prob=ai_prob,
             predicted_label=predicted_label,
-            positive_label="AI Plagiarized",
-            negative_label="Human Written",
+            positive_label="AI",
+            negative_label="Human",
             prob_label="AI Plagiarism Probability",
         )
         _render_metric_grid(result, AI_BASELINE_METRIC_SPECS)
-        st.caption(AI_TRIAGE_DISCLAIMER)
 
 
 def _render_heatmap_png(
@@ -1397,6 +1388,8 @@ def _render_ai_plagiarism_view(
         kpi_slot = st.empty()
     with right_col:
         heatmap_slot = st.empty()
+
+    st.divider()
 
     if not backend_ready:
         st.session_state["ai_last_predict_key"] = None
