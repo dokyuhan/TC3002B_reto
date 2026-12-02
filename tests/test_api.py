@@ -470,33 +470,49 @@ def test_health_and_ai_plagiarism_predict_on_bare_java_method(
     assert low["threshold_used"] == pytest.approx(0.68)
 
 
-def test_ai_plagiarism_full_class_with_import_sets_input_note_without_parse_error(
+def test_ai_plagiarism_single_method_in_class_matches_bare_method_score(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Full Java class with leading import parses cleanly and surfaces an input_note warning."""
+    """Single method inside a class with imports extracts the method and matches bare method scoring."""
     repo_models = Path(__file__).resolve().parents[1] / "models"
     monkeypatch.setenv("MODEL_DIR", str(repo_models))
-    code = (
-        "import java.util.*;\n"
+    wrapped_file = f"import java.util.*;\npublic class Wrapper {{\n{JAVA_BARE_METHOD}\n}}\n"
+    with TestClient(app) as client:
+        bare_resp = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": JAVA_BARE_METHOD, "language": "java"},
+        )
+        file_resp = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": wrapped_file, "language": "java"},
+        )
+
+    assert bare_resp.status_code == 200
+    assert file_resp.status_code == 200
+    assert file_resp.json()["input_note"] is None
+    assert file_resp.json()["ai_probability"] == pytest.approx(bare_resp.json()["ai_probability"])
+    assert file_resp.json()["ast_tokens"] == bare_resp.json()["ast_tokens"]
+
+
+def test_ai_plagiarism_rejects_multi_method_input_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Files containing 2+ methods are rejected with 422 because the model scores single functions."""
+    repo_models = Path(__file__).resolve().parents[1] / "models"
+    monkeypatch.setenv("MODEL_DIR", str(repo_models))
+    multi = (
         "public class Demo {\n"
-        "    public int sum(int n) {\n"
-        "        int s = 0;\n"
-        "        for (int i = 0; i < n; i++) s += i;\n"
-        "        return s;\n"
-        "    }\n"
+        "    public int a(int x) { return x + 1; }\n"
+        "    public int b(int x) { return x + 2; }\n"
         "}\n"
     )
     with TestClient(app) as client:
         resp = client.post(
             "/predict/ai_plagiarism",
-            json={"code": code, "language": "java"},
+            json={"code": multi, "language": "java"},
         )
-
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["parse_warnings"] is False
-    assert body["input_note"] is not None
-    assert "single methods" in body["input_note"]
+    assert resp.status_code == 422
+    assert "one method" in resp.json()["detail"].lower()
 
 
 def test_ai_plagiarism_rejects_non_method_and_short_inputs_422(
