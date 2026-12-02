@@ -1,4 +1,4 @@
-"""Split loading and PyTorch DataLoader builders for CNN training."""
+"""Split loading, source filtering, and PyTorch DataLoader builders for CNN training."""
 
 from __future__ import annotations
 
@@ -13,22 +13,28 @@ from model_training.data.features import validate_features
 
 
 def _load_npz(path: Path) -> dict[str, np.ndarray]:
-    """Read an `.npz` split containing `X`, `y`, and optional `group`."""
+    """Read an `.npz` split containing `X`, `y`, and optional `group` / `source`."""
     with np.load(path) as f:
         missing = {"X", "y"} - set(f.files)
         if missing:
             raise KeyError(f"{path} is missing required keys {sorted(missing)} (found {f.files})")
         data = {"X": f["X"], "y": f["y"]}
-        if "group" in f.files:
-            data["group"] = f["group"]
+        for optional_key in ("group", "source"):
+            if optional_key in f.files:
+                data[optional_key] = f[optional_key]
     return data
 
 
 _LOADERS = {".npz": _load_npz}
 
 
-def load_split(path: str | Path) -> dict[str, np.ndarray]:
-    """Load and validate a split, returning float32 `X`, int64 `y`, and optional `group`."""
+def load_split(
+    path: str | Path,
+    *,
+    expected_channels: int | None = None,
+    n_matrix_channels: int | None = None,
+) -> dict[str, np.ndarray]:
+    """Load and validate a split, returning float32 `X`, int64 `y`, and optional metadata."""
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(path)
@@ -38,7 +44,11 @@ def load_split(path: str | Path) -> dict[str, np.ndarray]:
     data = loader(path)
 
     X, y = data["X"], np.asarray(data["y"])
-    validate_features(X)
+    validate_features(
+        X,
+        expected_channels=expected_channels,
+        n_matrix_channels=n_matrix_channels,
+    )
     if y.shape != (len(X),):
         raise ValueError(f"y must have shape ({len(X)},), got {y.shape}")
     if not np.isin(y, (0, 1)).all():
@@ -46,6 +56,17 @@ def load_split(path: str | Path) -> dict[str, np.ndarray]:
     data["X"] = X.astype(np.float32)
     data["y"] = y.astype(np.int64)
     return data
+
+
+def exclude_sources(
+    data: dict[str, np.ndarray],
+    excluded: tuple[str, ...],
+) -> dict[str, np.ndarray]:
+    """Filter out samples whose `source` matches `excluded` for leave one generator out checks."""
+    if not excluded or "source" not in data:
+        return data
+    mask = ~np.isin(data["source"], excluded)
+    return {k: v[mask] for k, v in data.items()}
 
 
 def get_data_info(X: np.ndarray) -> dict[str, int]:

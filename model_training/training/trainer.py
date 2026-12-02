@@ -26,6 +26,7 @@ class TrainConfig:
     min_delta: float
     weight_decay: float
     seed: int
+    pos_weight: float | None = None
 
 
 class EarlyStopping:
@@ -115,7 +116,12 @@ def fit(
 ) -> tuple[list[dict], int]:
     """Train with early stopping, restore best weights, and return `(history, best_epoch)`."""
     model.to(device)
-    criterion = nn.BCEWithLogitsLoss()
+    if cfg.pos_weight is not None:
+        criterion = nn.BCEWithLogitsLoss(
+            pos_weight=torch.tensor([cfg.pos_weight], dtype=torch.float32, device=device)
+        )
+    else:
+        criterion = nn.BCEWithLogitsLoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     stopper = EarlyStopping(cfg.patience, cfg.min_delta)
     history: list[dict] = []

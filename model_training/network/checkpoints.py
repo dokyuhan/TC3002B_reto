@@ -8,7 +8,7 @@ from typing import Any
 
 import torch
 
-from model_training.network.cnn_torch import PlagiarismCNN
+from model_training.network.cnn_torch import MarkovCNN
 
 CHECKPOINT_VERSION = 2
 
@@ -36,7 +36,7 @@ def normalize_state_dict(state_dict: dict[str, torch.Tensor]) -> dict[str, torch
 
 def save_checkpoint(
     path: str | Path,
-    model: PlagiarismCNN,
+    model: MarkovCNN,
     threshold: float = 0.5,
     extra: dict | None = None,
 ) -> None:
@@ -58,12 +58,12 @@ def save_checkpoint(
 def load_checkpoint(
     path: str | Path,
     device: str | torch.device = "cpu",
-) -> tuple[PlagiarismCNN, dict]:
-    """Reconstruct `PlagiarismCNN` in eval mode and return `(model, checkpoint)`."""
+) -> tuple[MarkovCNN, dict]:
+    """Reconstruct `MarkovCNN` in eval mode and return `(model, checkpoint)`."""
     ckpt = torch.load(path, map_location="cpu", weights_only=True)
     state_dict = normalize_state_dict(ckpt["state_dict"])
     ckpt["state_dict"] = state_dict
-    model = PlagiarismCNN.from_config(ckpt["model_config"])
+    model = MarkovCNN.from_config(ckpt["model_config"])
     model.load_state_dict(state_dict)
     model.to(device).eval()
     return model, ckpt
