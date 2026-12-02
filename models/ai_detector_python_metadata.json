@@ -1,0 +1,152 @@
+{
+  "model_version": "1.0.0-ai-detector",
+  "task": "human_vs_ai",
+  "unit": "single function",
+  "language": "python",
+  "num_states": 40,
+  "state_names": [
+    "identifier",
+    "attribute",
+    "call",
+    "string",
+    "assignment",
+    "subscript",
+    "integer",
+    "if_statement",
+    "return_statement",
+    "function_definition",
+    "comparison_operator",
+    "binary_operator",
+    "keyword_argument",
+    "none",
+    "for_statement",
+    "pair",
+    "default_parameter",
+    "list",
+    "else_clause",
+    "raise_statement",
+    "boolean_operator",
+    "interpolation",
+    "not_operator",
+    "dictionary",
+    "tuple",
+    "elif_clause",
+    "true",
+    "false",
+    "for_in_clause",
+    "slice",
+    "float",
+    "augmented_assignment",
+    "except_clause",
+    "try_statement",
+    "list_comprehension",
+    "unary_operator",
+    "import_statement",
+    "with_item",
+    "typed_parameter",
+    "OTHER"
+  ],
+  "input_channels": 1,
+  "threshold": 0.5199999999999999,
+  "threshold_low_fpr": 0.79,
+  "training": {
+    "best_epoch": 40,
+    "pos_weight": 0.6881212479086704,
+    "excluded_sources": []
+  },
+  "dataset": "OSS-forge/HumanVsAICode (Python), CC-BY-SA-4.0",
+  "metrics": {
+    "balanced_val": {
+      "accuracy": 0.7911547911547911,
+      "balanced_accuracy": 0.7971490017919964,
+      "precision": 0.8668584880983521,
+      "recall": 0.764475201845444,
+      "f1": 0.812454032851189,
+      "false_positive_rate": 0.17017719826145103,
+      "roc_auc": 0.8826684204863726,
+      "pr_auc": 0.9184148635870505,
+      "n_samples": 7326,
+      "threshold": 0.5199999999999999
+    },
+    "balanced_test": {
+      "accuracy": 0.7942577221390665,
+      "balanced_accuracy": 0.8006252190337133,
+      "precision": 0.8710182767624021,
+      "recall": 0.7661920073495636,
+      "f1": 0.8152492668621701,
+      "false_positive_rate": 0.1649415692821369,
+      "roc_auc": 0.8882182292796983,
+      "pr_auc": 0.9225904388835807,
+      "n_samples": 7349,
+      "threshold": 0.5199999999999999
+    },
+    "balanced_test_per_source": {
+      "chatgpt": {
+        "n": 1733,
+        "label": "IA",
+        "correct": 0.7766878245816503
+      },
+      "deepseek": {
+        "n": 817,
+        "label": "IA",
+        "correct": 0.806609547123623
+      },
+      "human": {
+        "n": 2995,
+        "label": "humano",
+        "correct": 0.8350584307178631
+      },
+      "qwen": {
+        "n": 1804,
+        "label": "IA",
+        "correct": 0.7378048780487805
+      }
+    },
+    "low_fpr_val": {
+      "accuracy": 0.7059787059787059,
+      "balanced_accuracy": 0.7441457012328798,
+      "precision": 0.9420348601540333,
+      "recall": 0.5361014994232988,
+      "f1": 0.6833284328138782,
+      "false_positive_rate": 0.04781009695753929,
+      "roc_auc": 0.8826684204863726,
+      "pr_auc": 0.9184148635870505,
+      "n_samples": 7326,
+      "threshold": 0.79
+    },
+    "low_fpr_test": {
+      "accuracy": 0.7034970744318955,
+      "balanced_accuracy": 0.7428399652460118,
+      "precision": 0.945514133551823,
+      "recall": 0.5300872760679834,
+      "f1": 0.6793230316409125,
+      "false_positive_rate": 0.04440734557595993,
+      "roc_auc": 0.8882182292796983,
+      "pr_auc": 0.9225904388835807,
+      "n_samples": 7349,
+      "threshold": 0.79
+    },
+    "low_fpr_test_per_source": {
+      "chatgpt": {
+        "n": 1733,
+        "label": "IA",
+        "correct": 0.5418349682631275
+      },
+      "deepseek": {
+        "n": 817,
+        "label": "IA",
+        "correct": 0.5324357405140759
+      },
+      "human": {
+        "n": 2995,
+        "label": "humano",
+        "correct": 0.9555926544240401
+      },
+      "qwen": {
+        "n": 1804,
+        "label": "IA",
+        "correct": 0.5177383592017738
+      }
+    }
+  }
+}

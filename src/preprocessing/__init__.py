@@ -1,20 +1,11 @@
-"""Step 1 preprocessing package: source normalization, AST parsing, and dataset building."""
+"""Preprocessing package: source normalization, input rules and AST parsing."""
 
 from src.preprocessing.normalizer import normalize_source
 from src.preprocessing.parser import ParseResult, parse_to_state_sequence
-from src.vocabulary import (
-    DEFAULT_AST_STATES,
-    NUM_STATES,
-    PAD_TOKEN,
-    STATE_TO_ID,
-    SUPPORTED_LANGUAGES,
-)
+from src.vocabulary import PAD_TOKEN, SUPPORTED_LANGUAGES
 
 __all__ = [
-    "DEFAULT_AST_STATES",
-    "NUM_STATES",
     "PAD_TOKEN",
-    "STATE_TO_ID",
     "SUPPORTED_LANGUAGES",
     "ParseResult",
     "normalize_source",

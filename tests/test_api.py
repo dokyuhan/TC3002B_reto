@@ -1,637 +1,487 @@
-"""Unit and integration tests for the FastAPI inference service."""
+"""Unit and integration tests for the AI-code detector inference service (Java and Python)."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-import joblib
 import numpy as np
 import pytest
 
 from src.api.main import app
-from src.models.baseline import TfidfCosineBaseline
-from src.models.registry import ensure_manifest_entry, write_model_metadata
-from src.vocabulary import DEFAULT_AST_STATES, NUM_STATES
 
-JAVA_CODE_A = """
-public class SumLoop {
-    public static int compute(int n) {
-        int total = 0;
-        for (int i = 0; i < n; i++) {
-            if (i % 2 == 0) {
-                total += i;
-            }
+REPO_MODELS = Path(__file__).resolve().parents[1] / "models"
+
+JAVA_METHOD = """
+public static int sumEven(int n) {
+    int total = 0;
+    for (int i = 0; i < n; i++) {
+        if (i % 2 == 0) {
+            total += i;
         }
+    }
+    return total;
+}
+"""
+
+JAVA_OTHER_METHOD = """
+protected String join(List<String> parts) {
+    StringBuilder sb = new StringBuilder();
+    for (String p : parts) {
+        sb.append(p);
+        sb.append("/");
+    }
+    return sb.toString();
+}
+"""
+
+JAVA_FULL_CLASS = """
+public class Summer {
+    public static int sumEven(int n) {
+        int total = 0;
+        for (int i = 0; i < n; i++) { total += i; }
         return total;
     }
 }
 """
 
-JAVA_CODE_B = """
-public class Accumulator {
-    public static int run(int limit) {
-        int acc = 0;
-        int idx = 0;
-        while (idx < limit) {
-            acc = acc + idx;
-            idx++;
-        }
-        return acc;
-    }
+JAVA_FULL_CLASS_METHOD = """
+public static int sumEven(int n) {
+    int total = 0;
+    for (int i = 0; i < n; i++) { total += i; }
+    return total;
 }
 """
 
 JAVA_PARTIAL_SYNTAX_ERROR = """
-public class BrokenSyntax {
-    public static int compute(int n) {
-        int total = 0
-        for (int i = 0; i < n; i++) {
-            total += i;
-        }
-        return total;
+public static int broken(int n) {
+    int total = 0
+    for (int i = 0; i < n; i++) {
+        total += i;
+    }
+    return total;
+"""
+
+PYTHON_FUNCTION = """
+def sum_even(n):
+    total = 0
+    for i in range(n):
+        if i % 2 == 0:
+            total += i
+    return total
+"""
+
+PYTHON_OTHER_FUNCTION = """
+def join_parts(parts):
+    out = []
+    for p in parts:
+        out.append(p)
+        out.append("/")
+    return "".join(out)
+"""
+
+PYTHON_WITH_DOCSTRING_AND_COMMENTS = """
+def sum_even(n):
+    \"\"\"Add the even numbers below n.\"\"\"
+    total = 0  # running total
+    for i in range(n):
+        if i % 2 == 0:
+            total += i
+    return total
+"""
+
+PYTHON_WITH_IMPORT = """
+import math
+
+def sum_even(n):
+    total = 0
+    for i in range(n):
+        if i % 2 == 0:
+            total += i
+    return total
 """
 
 EXPECTED_PREDICT_KEYS = {
-    "model_used",
-    "model_version",
-    "plagiarism_probability",
+    "language",
+    "ai_probability",
     "predicted_label",
     "threshold_used",
-    "markov_similarity_pct",
-    "tfidf_cosine_score",
-    "markov_jsd",
-    "markov_frobenius",
-    "perplexity_a",
-    "perplexity_b",
-    "ast_tokens_a",
-    "ast_tokens_b",
-    "parse_warnings_a",
-    "parse_warnings_b",
+    "operating_mode",
+    "ast_tokens",
+    "parse_warnings",
+    "input_note",
     "state_names",
-    "transition_delta",
+    "state_share",
+    "transition_matrix",
 }
 
 
-@pytest.fixture()
-def synthetic_model_dir(tmp_path: Path) -> Path:
-    """Create random weight CNN, tiny TF IDF baseline, and manifest metadata in tmp_path."""
-    rng = np.random.default_rng(42)
+def _random_weights(seed: int = 42) -> dict[str, np.ndarray]:
+    """Random weights with the shapes of the trained network."""
+    rng = np.random.default_rng(seed)
     shapes = {
-        "conv1_w": (16, 3, 3, 3), "conv1_b": (16,),
+        "conv1_w": (16, 1, 3, 3), "conv1_b": (16,),
         "conv2_w": (32, 16, 3, 3), "conv2_b": (32,),
         "fc1_w": (64, 32 * 4 * 4), "fc1_b": (64,),
         "fc2_w": (1, 64), "fc2_b": (1,),
     }
-    weights = {k: rng.normal(0.0, 0.1, size=s).astype(np.float32) for k, s in shapes.items()}
+    return {k: rng.normal(0.0, 0.1, size=s).astype(np.float32) for k, s in shapes.items()}
 
-    tfidf_baseline = TfidfCosineBaseline(max_features=256)
-    tfidf_baseline.fit([JAVA_CODE_A, JAVA_CODE_B, "class Helper { int x = 1; }"])
 
-    metadata: dict[str, object] = {
-        "task": "pairwise_plagiarism",
-        "kind": "cnn",
-        "display_name": "Pairwise CNN",
-        "artifact": "cnn_weights.npz",
-        "model_version": "0.1.0-test",
-        "threshold": 0.35,
-        "threshold_low_fpr": 0.65,
-        "smoothing_alpha": 0.0,
-        "num_states": NUM_STATES,
-        "strip_boilerplate": True,
-        "supported_languages": ["java"],
-    }
+TEST_STATES = (
+    "method_declaration", "function_definition", "identifier", "method_invocation", "call",
+    "return_statement", "if_statement", "assignment", "local_variable_declaration", "OTHER",
+)
+NUM_STATES = len(TEST_STATES)
 
+
+def _write_model(directory: Path, language: str, version: str, seed: int) -> None:
+    """Write a random-weight CNN and its metadata for one language."""
     np.savez(
-        tmp_path / "cnn_weights.npz",
-        **weights,
+        directory / f"ai_detector_{language}_weights.npz",
+        **_random_weights(seed),
         n_states=np.int64(NUM_STATES),
         pool_size=np.int64(4),
     )
-    joblib.dump(tfidf_baseline, tmp_path / "tfidf_baseline.joblib")
-    write_model_metadata(tmp_path / "cnn_metadata.json", metadata)
-    ensure_manifest_entry(
-        tmp_path,
-        model_id="cnn",
-        metadata_filename="cnn_metadata.json",
-        num_states=NUM_STATES,
-        default_model="cnn",
-    )
+    metadata = {
+        "model_version": version,
+        "language": language,
+        "num_states": NUM_STATES,
+        "state_names": list(TEST_STATES),
+        "threshold": 0.35,
+        "threshold_low_fpr": 0.65,
+    }
+    (directory / f"ai_detector_{language}_metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+
+
+@pytest.fixture()
+def synthetic_model_dir(tmp_path: Path) -> Path:
+    """Create random-weight detectors for Java and Python in tmp_path."""
+    _write_model(tmp_path, "java", "0.0.0-test", seed=1)
+    _write_model(tmp_path, "python", "0.0.0-test", seed=2)
     return tmp_path
 
 
-def test_health_with_loaded_models(
-    synthetic_model_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_health_with_loaded_model(synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """GET /health reports healthy status and calibrated metadata when artifacts load."""
     monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
     with TestClient(app) as client:
         response = client.get("/health")
 
     assert response.status_code == 200
-    body = response.json()
-    expected_descriptor = {
-        "id": "cnn",
-        "display_name": "Pairwise CNN",
-        "model_version": "0.1.0-test",
-        "supported_languages": ["java"],
-        "threshold": 0.35,
-        "threshold_low_fpr": 0.65,
-    }
-    assert body == {
+    assert response.json() == {
         "status": "ok",
         "model_loaded": True,
-        "supported_languages": ["java"],
-        "model_version": "0.1.0-test",
-        "default_model": "cnn",
-        "available_models": [expected_descriptor],
-        "tasks": {
-            "pairwise_plagiarism": {
-                "model_loaded": True,
-                "default_model": "cnn",
-                "model_version": "0.1.0-test",
-                "supported_languages": ["java"],
-                "available_models": [expected_descriptor],
-            },
-            "ai_plagiarism": {
-                "model_loaded": False,
-                "default_model": None,
-                "model_version": "unknown",
-                "supported_languages": [],
-                "available_models": [],
-            },
-        },
+        "supported_languages": ["java", "python"],
+        "model_version": "0.0.0-test",
     }
 
 
-def test_predict_valid_java_pair_and_thresholds(
-    synthetic_model_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_predict_schema_matrix_and_thresholds(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """POST /predict returns full schema, 12x12 delta, and respects operating_mode thresholds."""
+    """POST /predict returns the full schema, a valid 40x40 matrix, and respects operating_mode thresholds."""
     monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
     with TestClient(app) as client:
-        resp_balanced = client.post(
-            "/predict",
-            json={
-                "code_a": JAVA_CODE_A,
-                "code_b": JAVA_CODE_B,
-                "language": "java",
-                "operating_mode": "balanced",
-            },
-        )
-        resp_low_fpr = client.post(
-            "/predict",
-            json={
-                "code_a": JAVA_CODE_A,
-                "code_b": JAVA_CODE_B,
-                "language": "java",
-                "operating_mode": "low_fpr",
-            },
-        )
+        balanced = client.post("/predict", json={"code": JAVA_METHOD, "operating_mode": "balanced"})
+        low_fpr = client.post("/predict", json={"code": JAVA_METHOD, "operating_mode": "low_fpr"})
 
-    assert resp_balanced.status_code == 200
-    assert resp_low_fpr.status_code == 200
+    assert balanced.status_code == 200 and low_fpr.status_code == 200
+    body, body_low = balanced.json(), low_fpr.json()
 
-    data_bal = resp_balanced.json()
-    data_low = resp_low_fpr.json()
+    assert set(body) == EXPECTED_PREDICT_KEYS
+    assert body["language"] == "java"
+    assert 0.0 <= body["ai_probability"] <= 1.0
+    assert body["threshold_used"] == pytest.approx(0.35)
+    assert body_low["threshold_used"] == pytest.approx(0.65)
+    assert body["ai_probability"] == pytest.approx(body_low["ai_probability"])
+    assert body["predicted_label"] == int(body["ai_probability"] >= 0.35)
+    assert body_low["predicted_label"] == int(body_low["ai_probability"] >= 0.65)
+    assert body["operating_mode"] == "balanced" and body_low["operating_mode"] == "low_fpr"
 
-    assert set(data_bal.keys()) == EXPECTED_PREDICT_KEYS
-    assert isinstance(data_bal["plagiarism_probability"], float)
-    assert 0.0 <= data_bal["plagiarism_probability"] <= 1.0
-    assert isinstance(data_bal["predicted_label"], int)
-    assert data_bal["predicted_label"] in (0, 1)
-    assert data_bal["threshold_used"] == pytest.approx(0.35)
-    assert data_low["threshold_used"] == pytest.approx(0.65)
-    assert data_bal["predicted_label"] == int(
-        data_bal["plagiarism_probability"] >= data_bal["threshold_used"]
-    )
-    assert data_low["predicted_label"] == int(
-        data_low["plagiarism_probability"] >= data_low["threshold_used"]
-    )
-
-    assert 0.0 <= data_bal["markov_similarity_pct"] <= 100.0
-    assert 0.0 <= data_bal["tfidf_cosine_score"] <= 1.0
-    assert data_bal["markov_jsd"] >= 0.0
-    assert data_bal["markov_frobenius"] >= 0.0
-    assert data_bal["perplexity_a"] > 0.0
-    assert data_bal["perplexity_b"] > 0.0
-    assert data_bal["ast_tokens_a"] >= 2
-    assert data_bal["ast_tokens_b"] >= 2
-    assert data_bal["parse_warnings_a"] is False
-    assert data_bal["parse_warnings_b"] is False
-
-    assert data_bal["state_names"] == list(DEFAULT_AST_STATES)
-    assert len(data_bal["transition_delta"]) == NUM_STATES
-    assert all(len(row) == NUM_STATES for row in data_bal["transition_delta"])
+    assert body["ast_tokens"] >= 5
+    assert body["parse_warnings"] is False
+    assert body["input_note"] is None
+    assert body["state_names"] == list(TEST_STATES)
+    assert sum(body["state_share"]) == pytest.approx(1.0)
+    matrix = np.array(body["transition_matrix"])
+    assert matrix.shape == (NUM_STATES, NUM_STATES)
+    row_sums = matrix.sum(axis=1)
+    assert np.all(np.isclose(row_sums, 1.0, atol=1e-5) | np.isclose(row_sums, 0.0, atol=1e-6))
 
 
-def test_predict_permutation_symmetry(
-    synthetic_model_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_predict_is_deterministic_and_input_dependent(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """POST /predict is permutation symmetric across (A, B) and (B, A)."""
+    """The same code gives the same probability; different code gives a different one."""
     monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
     with TestClient(app) as client:
-        resp_ab = client.post(
-            "/predict",
-            json={"code_a": JAVA_CODE_A, "code_b": JAVA_CODE_B, "language": "java"},
-        )
-        resp_ba = client.post(
-            "/predict",
-            json={"code_a": JAVA_CODE_B, "code_b": JAVA_CODE_A, "language": "java"},
-        )
+        first = client.post("/predict", json={"code": JAVA_METHOD}).json()
+        again = client.post("/predict", json={"code": JAVA_METHOD}).json()
+        other = client.post("/predict", json={"code": JAVA_OTHER_METHOD}).json()
 
-    assert resp_ab.status_code == 200
-    assert resp_ba.status_code == 200
+    assert first["ai_probability"] == again["ai_probability"]
+    assert first["ai_probability"] != other["ai_probability"]
 
-    ab = resp_ab.json()
-    ba = resp_ba.json()
 
-    assert abs(ab["plagiarism_probability"] - ba["plagiarism_probability"]) < 1e-6
-    assert ab["markov_jsd"] == pytest.approx(ba["markov_jsd"], abs=1e-9)
-    assert ab["markov_frobenius"] == pytest.approx(ba["markov_frobenius"], abs=1e-9)
-    assert ab["markov_similarity_pct"] == ba["markov_similarity_pct"]
-    assert ab["perplexity_a"] == pytest.approx(ba["perplexity_b"], abs=1e-9)
-    assert ab["perplexity_b"] == pytest.approx(ba["perplexity_a"], abs=1e-9)
-    assert np.allclose(ab["transition_delta"], ba["transition_delta"], atol=1e-7)
+def test_predict_comments_and_formatting_are_ignored(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Comments and whitespace do not change the result (the model only sees the AST structure)."""
+    commented = JAVA_METHOD.replace("int total = 0;", "// accumulate\n    int total   =   0;  /* start */")
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        plain = client.post("/predict", json={"code": JAVA_METHOD}).json()
+        noisy = client.post("/predict", json={"code": commented}).json()
+
+    assert plain["ai_probability"] == pytest.approx(noisy["ai_probability"])
+
+
+def test_predict_class_with_one_method_scores_that_method(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A class that holds a single method is accepted, and the method inside it is what gets scored."""
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        wrapped = client.post("/predict", json={"code": JAVA_FULL_CLASS})
+        bare = client.post("/predict", json={"code": JAVA_FULL_CLASS_METHOD})
+
+    assert wrapped.status_code == 200
+    assert wrapped.json()["input_note"] is None
+    assert wrapped.json()["ai_probability"] == pytest.approx(bare.json()["ai_probability"])
+
+
+def test_predict_several_methods_returns_422(synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model scores one function at a time, so a class with several methods is refused."""
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        java = client.post("/predict", json={"code": JAVA_METHOD + JAVA_OTHER_METHOD})
+        python = client.post("/predict", json={"code": PYTHON_FUNCTION + PYTHON_OTHER_FUNCTION, "language": "python"})
+
+    assert java.status_code == 422
+    assert "Multiple methods" in java.json()["detail"]
+    assert python.status_code == 422
+    assert "Multiple functions" in python.json()["detail"]
 
 
 def test_predict_partial_syntax_error_returns_200_with_warning(
-    synthetic_model_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Partial syntax error with >= 2 recovered AST states returns 200 and flags parse_warnings."""
+    """Partial syntax error with enough recovered AST states returns 200 and flags parse_warnings."""
     monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
     with TestClient(app) as client:
-        response = client.post(
-            "/predict",
-            json={
-                "code_a": JAVA_PARTIAL_SYNTAX_ERROR,
-                "code_b": JAVA_CODE_B,
-                "language": "java",
-            },
-        )
+        response = client.post("/predict", json={"code": JAVA_PARTIAL_SYNTAX_ERROR})
 
     assert response.status_code == 200
     body = response.json()
-    assert body["parse_warnings_a"] is True
-    assert body["parse_warnings_b"] is False
-    assert body["ast_tokens_a"] >= 2
+    assert body["parse_warnings"] is True
+    assert "Syntax errors were found" in body["input_note"]
 
 
-@pytest.mark.parametrize(
-    ("code_a", "code_b"),
-    [
-        ("   \n\t  ", JAVA_CODE_B),
-        (JAVA_CODE_A, ""),
-    ],
-)
+@pytest.mark.parametrize("code", ["", "   \n\t  "])
 def test_predict_blank_input_returns_422(
-    synthetic_model_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    code_a: str,
-    code_b: str,
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch, code: str
 ) -> None:
-    """Blank or whitespace-only source code inputs return HTTP 422."""
+    """Blank or whitespace-only source code returns HTTP 422."""
     monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
     with TestClient(app) as client:
-        response = client.post(
-            "/predict",
-            json={"code_a": code_a, "code_b": code_b, "language": "java"},
-        )
+        response = client.post("/predict", json={"code": code})
 
     assert response.status_code == 422
 
 
 def test_predict_too_few_ast_states_returns_422(
-    synthetic_model_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Inputs yielding fewer than 2 AST states return HTTP 422."""
+    """Inputs yielding fewer AST states than the model needs return HTTP 422."""
     monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
     with TestClient(app) as client:
-        response = client.post(
-            "/predict",
-            json={
-                "code_a": "// comment only, no executable AST nodes",
-                "code_b": JAVA_CODE_B,
-                "language": "java",
-            },
-        )
+        response = client.post("/predict", json={"code": "def f():\n    return 1", "language": "python"})
 
     assert response.status_code == 422
     assert "Insufficient valid AST states" in response.json()["detail"]
 
 
-def test_predict_uncalibrated_language_returns_422(
-    synthetic_model_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("int x = 1;", "No method found"),
+        ("void f() { }", "no statements"),
+        ("void f() {\n  // TODO\n}", "no statements"),
+    ],
+)
+def test_predict_rejects_inputs_that_are_not_real_methods(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch, code: str, message: str
 ) -> None:
-    """Uncalibrated language ('python' in Phase 1) returns HTTP 422 with clear detail."""
+    """Fields and empty-body stubs were excluded from training, so the API refuses them instead of guessing."""
     monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
     with TestClient(app) as client:
-        response = client.post(
-            "/predict",
-            json={
-                "code_a": "def f(x):\n    return x + 1\n",
-                "code_b": "def g(y):\n    return y + 2\n",
-                "language": "python",
-            },
-        )
+        response = client.post("/predict", json={"code": code})
 
     assert response.status_code == 422
-    assert "Phase 1" in response.json()["detail"]
+    assert message in response.json()["detail"]
+
+
+def test_predict_python_schema_and_thresholds(synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Python function is analyzed with the Python model and returns the same schema."""
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        response = client.post("/predict", json={"code": PYTHON_FUNCTION, "language": "python"})
+        low = client.post(
+            "/predict", json={"code": PYTHON_FUNCTION, "language": "python", "operating_mode": "low_fpr"}
+        )
+
+    assert response.status_code == 200 and low.status_code == 200
+    body = response.json()
+    assert set(body) == EXPECTED_PREDICT_KEYS
+    assert body["language"] == "python"
+    assert 0.0 <= body["ai_probability"] <= 1.0
+    assert body["threshold_used"] == pytest.approx(0.35)
+    assert low.json()["threshold_used"] == pytest.approx(0.65)
+    assert body["input_note"] is None
+    assert np.array(body["transition_matrix"]).shape == (NUM_STATES, NUM_STATES)
+
+
+def test_each_language_uses_its_own_model(synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Different weights per language: the Java and Python models are not interchangeable."""
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        py = client.post("/predict", json={"code": PYTHON_FUNCTION, "language": "python"}).json()
+        other = client.post("/predict", json={"code": PYTHON_OTHER_FUNCTION, "language": "python"}).json()
+
+    assert py["ai_probability"] != other["ai_probability"]
+
+
+def test_python_docstrings_comments_and_formatting_are_ignored(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Docstrings and comments do not change the Python result (AI code has many more of them)."""
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        plain = client.post("/predict", json={"code": PYTHON_FUNCTION, "language": "python"}).json()
+        noisy = client.post("/predict", json={"code": PYTHON_WITH_DOCSTRING_AND_COMMENTS, "language": "python"}).json()
+
+    assert plain["ai_probability"] == pytest.approx(noisy["ai_probability"])
+
+
+def test_python_indented_function_is_dedented(synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A method copied out of a class (still indented) is accepted and gives the same result."""
+    indented = "\n".join("    " + line if line else line for line in PYTHON_FUNCTION.split("\n"))
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        plain = client.post("/predict", json={"code": PYTHON_FUNCTION, "language": "python"}).json()
+        moved = client.post("/predict", json={"code": indented, "language": "python"})
+
+    assert moved.status_code == 200
+    assert moved.json()["ai_probability"] == pytest.approx(plain["ai_probability"])
+
+
+def test_python_imports_around_the_function_are_ignored(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the function is scored, so imports around it change nothing."""
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        with_import = client.post("/predict", json={"code": PYTHON_WITH_IMPORT, "language": "python"})
+        bare = client.post("/predict", json={"code": PYTHON_WITH_IMPORT.split("\n\n", 1)[1], "language": "python"})
+
+    assert with_import.status_code == 200
+    assert with_import.json()["input_note"] is None
+    assert with_import.json()["ai_probability"] == pytest.approx(bare.json()["ai_probability"])
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("def f():\n    pass", "no statements"),
+        ("def f():\n    ...", "no statements"),
+        ('def f():\n    """Only a docstring."""', "no statements"),
+        ("def f():\n    raise NotImplementedError", "no statements"),
+        ("x = 1\ny = 2\nz = x + y\nprint(z)\nw = z * 2", "No function found"),
+    ],
+)
+def test_predict_python_rejects_stubs_and_non_functions(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch, code: str, message: str
+) -> None:
+    """Stubs and code with no function were excluded from training, so the API refuses them."""
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        response = client.post("/predict", json={"code": code, "language": "python"})
+
+    assert response.status_code == 422
+    assert message in response.json()["detail"]
+
+
+def test_language_without_a_model_returns_422(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """If only the Java model exists, a Python request is refused with the list of calibrated languages."""
+    _write_model(tmp_path, "java", "0.0.0-test", seed=1)
+    monkeypatch.setenv("MODEL_DIR", str(tmp_path))
+    with TestClient(app) as client:
+        health = client.get("/health").json()
+        response = client.post("/predict", json={"code": PYTHON_FUNCTION, "language": "python"})
+
+    assert health["supported_languages"] == ["java"]
+    assert response.status_code == 422
+    assert "Calibrated languages: java" in response.json()["detail"]
+
+
+def test_unknown_language_is_rejected_by_validation(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A language that is not Java or Python fails request validation."""
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
+    with TestClient(app) as client:
+        response = client.post("/predict", json={"code": "int x;", "language": "cpp"})
+
+    assert response.status_code == 422
 
 
 def test_missing_model_artifacts_health_and_predict_503(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Missing model artifacts keep /health alive with model_loaded=False and return 503 on /predict."""
     monkeypatch.setenv("MODEL_DIR", str(tmp_path))
     with TestClient(app) as client:
         health_resp = client.get("/health")
-        predict_resp = client.post(
-            "/predict",
-            json={"code_a": JAVA_CODE_A, "code_b": JAVA_CODE_B, "language": "java"},
-        )
+        predict_resp = client.post("/predict", json={"code": JAVA_METHOD})
 
     assert health_resp.status_code == 200
-    health_body = health_resp.json()
-    assert health_body["status"] == "ok"
-    assert health_body["model_loaded"] is False
-    assert health_body["supported_languages"] == []
-
+    assert health_resp.json()["model_loaded"] is False
+    assert health_resp.json()["supported_languages"] == []
     assert predict_resp.status_code == 503
     assert "Model artifacts not loaded" in predict_resp.json()["detail"]
 
 
-def test_predict_multi_model_selection_and_invalid_model_422(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """GET /health lists both models; POST /predict selects lgbm or cnn and rejects unknown IDs."""
-    repo_models = Path(__file__).resolve().parents[1] / "models"
-    monkeypatch.setenv("MODEL_DIR", str(repo_models))
+@pytest.mark.skipif(
+    not list(REPO_MODELS.glob("ai_detector_*_weights.npz")), reason="trained detectors not exported"
+)
+def test_real_exported_models_serve_predictions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The committed models/ directory loads every exported detector and answers /predict for each."""
+    samples = {"java": JAVA_METHOD, "python": PYTHON_FUNCTION}
+    monkeypatch.setenv("MODEL_DIR", str(REPO_MODELS))
     with TestClient(app) as client:
         health = client.get("/health").json()
         assert health["model_loaded"] is True
-        assert health["default_model"] == "lgbm"
-        assert [item["id"] for item in health["available_models"]] == ["lgbm", "cnn"]
-
-        default_resp = client.post(
-            "/predict",
-            json={"code_a": JAVA_CODE_A, "code_b": JAVA_CODE_B, "language": "java"},
-        )
-        lgbm_resp = client.post(
-            "/predict",
-            json={"code_a": JAVA_CODE_A, "code_b": JAVA_CODE_B, "language": "java", "model": "lgbm"},
-        )
-        cnn_resp = client.post(
-            "/predict",
-            json={"code_a": JAVA_CODE_A, "code_b": JAVA_CODE_B, "language": "java", "model": "cnn"},
-        )
-        invalid_resp = client.post(
-            "/predict",
-            json={
-                "code_a": JAVA_CODE_A,
-                "code_b": JAVA_CODE_B,
-                "language": "java",
-                "model": "unknown_model",
-            },
-        )
-
-    assert default_resp.status_code == 200
-    assert lgbm_resp.status_code == 200
-    assert cnn_resp.status_code == 200
-    assert invalid_resp.status_code == 422
-
-    default_body = default_resp.json()
-    lgbm_body = lgbm_resp.json()
-    cnn_body = cnn_resp.json()
-    assert default_body["model_used"] == "lgbm"
-    assert lgbm_body["model_used"] == "lgbm"
-    assert cnn_body["model_used"] == "cnn"
-    assert default_body["plagiarism_probability"] == pytest.approx(
-        lgbm_body["plagiarism_probability"], abs=1e-9
-    )
-    assert lgbm_body["transition_delta"] == cnn_body["transition_delta"]
+        assert health["supported_languages"], "no language loaded"
+        for language in health["supported_languages"]:
+            body = client.post("/predict", json={"code": samples[language], "language": language}).json()
+            assert body["language"] == language
+            assert 0.0 <= body["ai_probability"] <= 1.0
+            assert 0.0 < body["threshold_used"] < 1.0
 
 
-JAVA_BARE_METHOD = """protected static String getRemainingPath(List<String> tokens, int i, int end) {
-    if (tokens == null || i < 0 || i >= end) {
-        throw new IllegalArgumentException("invalid range");
-    }
-    StringBuilder sb = new StringBuilder();
-    for (int j = i; j < end; j++) {
-        sb.append(tokens.get(j));
-        if (j < end - 1) {
-            sb.append("/");
-        }
-    }
-    return sb.toString();
-}"""
-
-
-def test_health_and_ai_plagiarism_predict_on_bare_java_method(
-    monkeypatch: pytest.MonkeyPatch,
+def test_code_pasted_under_the_wrong_language_is_rejected(
+    synthetic_model_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """GET /health exposes ai_plagiarism CNN and POST /predict/ai_plagiarism scores bare methods."""
-    repo_models = Path(__file__).resolve().parents[1] / "models"
-    monkeypatch.setenv("MODEL_DIR", str(repo_models))
+    """Python code sent as Java has no Java method in it, so it is refused with a hint about the language."""
+    monkeypatch.setenv("MODEL_DIR", str(synthetic_model_dir))
     with TestClient(app) as client:
-        health = client.get("/health").json()
-        ai_health = health["tasks"]["ai_plagiarism"]
-        assert ai_health["model_loaded"] is True
-        assert ai_health["default_model"] == "cnn"
-        assert [item["id"] for item in ai_health["available_models"]] == ["cnn"]
+        wrong_java = client.post("/predict", json={"code": PYTHON_FUNCTION, "language": "java"})
+        wrong_python = client.post("/predict", json={"code": JAVA_METHOD, "language": "python"})
 
-        bal_resp = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": JAVA_BARE_METHOD, "language": "java"},
-        )
-        low_resp = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": JAVA_BARE_METHOD, "language": "java", "operating_mode": "low_fpr"},
-        )
-
-    assert bal_resp.status_code == 200
-    assert low_resp.status_code == 200
-    bal = bal_resp.json()
-    low = low_resp.json()
-    assert bal["model_used"] == "cnn"
-    assert bal["parse_warnings"] is False
-    assert bal["input_note"] is None
-    assert bal["operating_mode"] == "balanced"
-    assert bal["threshold_used"] == pytest.approx(0.51)
-    assert len(bal["state_names"]) == 40
-    assert len(bal["transition_matrix"]) == 40
-    assert 0.0 <= bal["ai_probability"] <= 1.0
-    assert low["operating_mode"] == "low_fpr"
-    assert low["threshold_used"] == pytest.approx(0.74)
-
-
-PYTHON_BARE_FUNCTION = """def _summarize_peaks(peaks):
-    previous = peaks[0]
-    new_peaks = [previous]
-    for pos in peaks:
-        if pos > previous + 10:
-            new_peaks.append(pos)
-        previous = pos
-    return new_peaks"""
-
-
-def test_ai_plagiarism_predict_on_python_function_and_wrong_language_rejection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """POST /predict/ai_plagiarism scores Python functions with 40x40 states and rejects mismatched languages."""
-    repo_models = Path(__file__).resolve().parents[1] / "models"
-    monkeypatch.setenv("MODEL_DIR", str(repo_models))
-    indented = "    " + PYTHON_BARE_FUNCTION.replace("\n", "\n    ")
-    with TestClient(app) as client:
-        bal_resp = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": indented, "language": "python"},
-        )
-        low_resp = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": PYTHON_BARE_FUNCTION, "language": "python", "operating_mode": "low_fpr"},
-        )
-        wrong_java = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": PYTHON_BARE_FUNCTION, "language": "java"},
-        )
-        wrong_python = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": JAVA_BARE_METHOD, "language": "python"},
-        )
-        py_stub = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": "def f():\n    pass\n", "language": "python"},
-        )
-        py_multi = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": "def a():\n    return 1\ndef b():\n    return 2\n", "language": "python"},
-        )
-
-    assert bal_resp.status_code == 200
-    assert low_resp.status_code == 200
-    bal = bal_resp.json()
-    low = low_resp.json()
-    assert bal["threshold_used"] == pytest.approx(0.52)
-    assert low["threshold_used"] == pytest.approx(0.79)
-    assert len(bal["state_names"]) == 40
-    assert len(bal["transition_matrix"]) == 40
-    assert 0.0 <= bal["ai_probability"] <= 1.0
     assert wrong_java.status_code == 422
-    assert "selected language (Java)" in wrong_java.json()["detail"]
+    assert "selected language (Java)" in str(wrong_java.json()["detail"])
     assert wrong_python.status_code == 422
-    assert "selected language (Python)" in wrong_python.json()["detail"]
-    assert py_stub.status_code == 422
-    assert py_multi.status_code == 422
+    assert "selected language (Python)" in str(wrong_python.json()["detail"])
 
-
-def test_ai_plagiarism_single_method_in_class_matches_bare_method_score(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Single method inside a class with imports extracts the method and matches bare method scoring."""
-    repo_models = Path(__file__).resolve().parents[1] / "models"
-    monkeypatch.setenv("MODEL_DIR", str(repo_models))
-    wrapped_file = f"import java.util.*;\npublic class Wrapper {{\n{JAVA_BARE_METHOD}\n}}\n"
-    with TestClient(app) as client:
-        bare_resp = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": JAVA_BARE_METHOD, "language": "java"},
-        )
-        file_resp = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": wrapped_file, "language": "java"},
-        )
-
-    assert bare_resp.status_code == 200
-    assert file_resp.status_code == 200
-    assert file_resp.json()["input_note"] is None
-    assert file_resp.json()["ai_probability"] == pytest.approx(bare_resp.json()["ai_probability"])
-    assert file_resp.json()["ast_tokens"] == bare_resp.json()["ast_tokens"]
-
-
-def test_ai_plagiarism_rejects_multi_method_input_422(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Files containing 2+ methods are rejected with 422 because the model scores single functions."""
-    repo_models = Path(__file__).resolve().parents[1] / "models"
-    monkeypatch.setenv("MODEL_DIR", str(repo_models))
-    multi = (
-        "public class Demo {\n"
-        "    public int a(int x) { return x + 1; }\n"
-        "    public int b(int x) { return x + 2; }\n"
-        "}\n"
-    )
-    with TestClient(app) as client:
-        resp = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": multi, "language": "java"},
-        )
-    assert resp.status_code == 422
-    assert "one method" in resp.json()["detail"].lower()
-
-
-def test_ai_plagiarism_rejects_non_method_and_short_inputs_422(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Empty stubs, non method fragments, short inputs, and uncalibrated languages return 422."""
-    repo_models = Path(__file__).resolve().parents[1] / "models"
-    monkeypatch.setenv("MODEL_DIR", str(repo_models))
-    with TestClient(app) as client:
-        empty_stub = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": "public void f() { /* TODO */ }", "language": "java"},
-        )
-        no_method = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": "int x = 1; int y = 2; int z = x + y;", "language": "java"},
-        )
-        lambda_only = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": "Runnable r = () -> {};", "language": "java"},
-        )
-        imports_only = client.post(
-            "/predict/ai_plagiarism",
-            json={
-                "code": (
-                    "import a.b.c;\nimport d.e.f;\nimport g.h.i;\n"
-                    "import j.k.l;\nimport m.n.o;"
-                ),
-                "language": "java",
-            },
-        )
-        bare_ctor = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": "public Foo(int x) { this.x = x; }", "language": "java"},
-        )
-        bad_lang = client.post(
-            "/predict/ai_plagiarism",
-            json={"code": "int f(int x) { return x + 1; }", "language": "cpp"},
-        )
-
-    assert empty_stub.status_code == 422
-    assert "no statements" in empty_stub.json()["detail"]
-    assert no_method.status_code == 422
-    assert "No method found" in no_method.json()["detail"]
-    assert lambda_only.status_code == 422
-    assert "No method found" in lambda_only.json()["detail"]
-    assert imports_only.status_code == 422
-    assert "No method found" in imports_only.json()["detail"]
-    assert bare_ctor.status_code == 422
-    assert "No method found" in bare_ctor.json()["detail"]
-    assert bad_lang.status_code == 422
-
-
-def test_ai_plagiarism_response_schema_keeps_input_note_optional() -> None:
-    """Pydantic v2 JSON schema marks input_note as optional for additive compatibility."""
-    from src.api.main import AiPlagiarismPredictResponse
-
-    schema = AiPlagiarismPredictResponse.model_json_schema()
-    assert "input_note" in schema["properties"]
-    assert "input_note" not in schema.get("required", [])

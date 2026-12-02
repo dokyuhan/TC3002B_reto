@@ -37,7 +37,7 @@ build/
 dataset/processed/
 dataset/results/
 model_training/checkpoints/
-docs/evaluation/metrics_summary.json
+dataset/raw/human_vs_ai_code/*.jsonl
 
 # Logs
 *.log
