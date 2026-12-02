@@ -11,11 +11,9 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-import torch
 
 from model_training.config import LOW_FPR_TARGET, get_task_profile
 from model_training.data.data_loader import load_task_split
-from model_training.network.checkpoints import load_checkpoint, normalize_state_dict
 from model_training.training.metrics import compute_metrics, per_source, threshold_for_fpr
 from src.models.cnn_numpy import NumpyCnnClassifier
 from src.models.registry import (
@@ -26,11 +24,12 @@ from src.models.registry import (
 )
 
 MAX_BUNDLE_BYTES = 1_048_576  # 1 MB per model artifact set
-BALANCED_THRESHOLD = 0.5
 
 
 def export_weights(state: dict, model_config: dict, path: Path) -> None:
     """Export named `MarkovCNN` weights to a NumPy `.npz` archive."""
+    from model_training.network.checkpoints import normalize_state_dict
+
     normalized = normalize_state_dict(state)
 
     def _arr(key: str) -> np.ndarray:
@@ -51,9 +50,14 @@ def export_weights(state: dict, model_config: dict, path: Path) -> None:
     )
 
 
-def low_fpr_threshold(y: np.ndarray, probs: np.ndarray, target_fpr: float = LOW_FPR_TARGET) -> float:
-    """Return the smallest threshold >= BALANCED_THRESHOLD with validation FPR <= `target_fpr`."""
-    return threshold_for_fpr(y, probs, target_fpr=target_fpr, min_threshold=BALANCED_THRESHOLD)
+def low_fpr_threshold(
+    y: np.ndarray,
+    probs: np.ndarray,
+    target_fpr: float = LOW_FPR_TARGET,
+    min_threshold: float = 0.01,
+) -> float:
+    """Return the smallest threshold >= `min_threshold` with validation FPR <= `target_fpr`."""
+    return threshold_for_fpr(y, probs, target_fpr=target_fpr, min_threshold=min_threshold)
 
 
 def _score_split(clf: NumpyCnnClassifier, x: np.ndarray, symmetric: bool) -> np.ndarray:
@@ -64,6 +68,9 @@ def _score_split(clf: NumpyCnnClassifier, x: np.ndarray, symmetric: bool) -> np.
 
 def main() -> None:
     """Export weights, verify PyTorch vs NumPy parity, compute metrics, and register metadata."""
+    import torch
+    from model_training.network.checkpoints import load_checkpoint
+
     parser = argparse.ArgumentParser(description="Export trained Markov CNN to NumPy runtime format.")
     parser.add_argument(
         "--task",

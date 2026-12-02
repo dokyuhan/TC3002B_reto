@@ -42,10 +42,6 @@ from src.vocabulary import DEFAULT_AST_STATES, NUM_STATES, STATE_TO_ID
 logger = logging.getLogger(__name__)
 
 MIN_AI_AST_STATES = 5
-TOP_LEVEL_TYPE_INPUT_NOTE = (
-    "This input declares a top level type. The model was trained on single methods, "
-    "so the estimate is less reliable. Paste a single method for better accuracy."
-)
 
 
 class ModelNotLoadedError(RuntimeError):
@@ -598,10 +594,12 @@ def analyze_ai_plagiarism(
             raise InvalidInputError(
                 "No method found. The model was trained on whole methods, so paste a complete method."
             )
-        if inspection.should_wrap_in_class:
-            parsed_source = f"class W {{\n{code}\n}}"
-        if inspection.declares_top_level_type:
-            input_note = TOP_LEVEL_TYPE_INPUT_NOTE
+        if inspection.callable_count > 1:
+            raise InvalidInputError(
+                "Multiple methods found. The model scores one method at a time, so paste a single method."
+            )
+        method_source = inspection.single_callable_source or code
+        parsed_source = f"class W {{\n{method_source}\n}}"
 
     diag_res = parse_to_state_sequence(parsed_source, language=language, strip_boilerplate=True)
     if loaded.strip_boilerplate:
