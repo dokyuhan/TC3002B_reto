@@ -203,6 +203,15 @@ class ModelSpec:
     num_states: int
     strip_boilerplate: bool
     supported_languages: tuple[str, ...]
+    state_names: tuple[str, ...] | None = None
+    language_specs: dict[str, ModelSpec] | None = None
+
+    def for_language(self, language: str) -> ModelSpec:
+        """Return language scoped `ModelSpec` when per language overrides are configured."""
+        lang = language.strip().lower()
+        if self.language_specs and lang in self.language_specs:
+            return self.language_specs[lang]
+        return self
 
 
 @dataclass(frozen=True)
@@ -313,6 +322,52 @@ def load_model_spec(
     if num_states < 1:
         raise ValueError(f"num_states must be >= 1, got {num_states}")
 
+    state_names: tuple[str, ...] | None = None
+    raw_state_names = raw.get("state_names")
+    if raw_state_names is not None:
+        if not isinstance(raw_state_names, list) or len(raw_state_names) != num_states:
+            raise ValueError(
+                f"Metadata file {metadata_path} 'state_names' must have length {num_states}."
+            )
+        parsed_names: list[str] = []
+        for name in raw_state_names:
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(
+                    f"Metadata file {metadata_path} contains invalid state name: {name!r}"
+                )
+            parsed_names.append(name.strip())
+        if "OTHER" not in parsed_names:
+            raise ValueError(
+                f"Metadata file {metadata_path} 'state_names' must include 'OTHER'."
+            )
+        state_names = tuple(parsed_names)
+
+    language_specs: dict[str, ModelSpec] | None = None
+    raw_lang_meta = raw.get("language_metadata")
+    if raw_lang_meta is not None:
+        if not isinstance(raw_lang_meta, dict) or not raw_lang_meta:
+            raise ValueError(
+                f"Metadata file {metadata_path} 'language_metadata' must be a non empty mapping."
+            )
+        language_specs = {}
+        for lang_key, sub_filename in raw_lang_meta.items():
+            normalized_lang = str(lang_key).strip().lower()
+            sub_path = metadata_path.parent / str(sub_filename)
+            if not sub_path.is_file():
+                raise FileNotFoundError(
+                    f"Missing language metadata file {sub_path} for model '{model_id}'"
+                )
+            sub_spec = load_model_spec(
+                model_id=model_id,
+                metadata_path=sub_path,
+                expected_task=task,
+            )
+            if normalized_lang not in sub_spec.supported_languages:
+                raise ValueError(
+                    f"Language metadata {sub_path} does not support '{normalized_lang}'."
+                )
+            language_specs[normalized_lang] = sub_spec
+
     return ModelSpec(
         model_id=model_id,
         task=task,
@@ -326,6 +381,8 @@ def load_model_spec(
         num_states=num_states,
         strip_boilerplate=bool(raw.get("strip_boilerplate", True)),
         supported_languages=tuple(supported_languages),
+        state_names=state_names,
+        language_specs=language_specs,
     )
 
 
@@ -382,6 +439,13 @@ def load_validated_model_spec(
             f"Model '{model_id}' num_states ({spec.num_states}) does not match "
             f"manifest num_states ({expected_num_states})"
         )
+    if spec.language_specs:
+        for lang_key, lang_spec in spec.language_specs.items():
+            if lang_spec.num_states != expected_num_states:
+                raise ValueError(
+                    f"Model '{model_id}' language '{lang_key}' num_states ({lang_spec.num_states}) "
+                    f"does not match manifest num_states ({expected_num_states})"
+                )
     return spec
 
 

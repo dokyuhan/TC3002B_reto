@@ -8,6 +8,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import textwrap
 from typing import Literal
 
 import joblib
@@ -34,14 +35,30 @@ from src.models.registry import (
     load_registered_model,
     validate_task_name,
 )
-from src.preprocessing.filters import inspect_java_single_unit
+from src.preprocessing.filters import inspect_java_single_unit, inspect_python_single_unit
 from src.preprocessing.normalizer import normalize_source
 from src.preprocessing.parser import parse_to_state_sequence
-from src.vocabulary import DEFAULT_AST_STATES, NUM_STATES, STATE_TO_ID
+from src.vocabulary import (
+    DEFAULT_AST_STATES,
+    FUNCTION_NODE_TYPES,
+    MODEL_NUM_STATES,
+    NUM_STATES,
+    STATE_TO_ID,
+)
 
 logger = logging.getLogger(__name__)
 
 MIN_AI_AST_STATES = 5
+NO_FUNCTION_MESSAGE = {
+    "java": (
+        "No method found. The model was trained on whole methods, so paste a complete method. "
+        "Check that the selected language (Java) matches your code."
+    ),
+    "python": (
+        "No function found. The model was trained on whole functions, so paste a complete `def`. "
+        "Check that the selected language (Python) matches your code."
+    ),
+}
 
 
 class ModelNotLoadedError(RuntimeError):
@@ -267,10 +284,15 @@ def _parse_manifest_header(
             f"Manifest task '{raw_task}' does not match expected task '{expected_task}'."
         )
 
-    num_states = int(manifest.get("num_states", NUM_STATES))
-    if num_states != NUM_STATES:
+    default_states = MODEL_NUM_STATES if expected_task == TASK_AI_PLAGIARISM else NUM_STATES
+    num_states = int(manifest.get("num_states", default_states))
+    if expected_task == TASK_PAIRWISE_PLAGIARISM and num_states != NUM_STATES:
         raise ValueError(
             f"Manifest num_states ({num_states}) must match vocabulary NUM_STATES ({NUM_STATES})."
+        )
+    if expected_task == TASK_AI_PLAGIARISM and num_states not in (NUM_STATES, MODEL_NUM_STATES):
+        raise ValueError(
+            f"AI plagiarism manifest num_states ({num_states}) must be {NUM_STATES} or {MODEL_NUM_STATES}."
         )
     diagnostic_alpha = float(
         manifest.get("diagnostic_smoothing_alpha", DIAGNOSTIC_SMOOTHING_ALPHA)
@@ -575,57 +597,85 @@ def analyze_ai_plagiarism(
     if not code.strip():
         raise InvalidInputError("code must contain non-empty source code.")
 
-    if language not in loaded.supported_languages:
+    lang = language.strip().lower()
+    if lang not in loaded.supported_languages:
         calibrated = ", ".join(loaded.supported_languages) or "none"
         raise InvalidInputError(
             f"Language '{language}' is not calibrated for ai_plagiarism. "
             f"Calibrated languages: {calibrated}."
         )
+    lang_spec = loaded.spec.for_language(lang)
+    state_names_tuple = lang_spec.state_names
+    num_states = lang_spec.num_states
 
     input_note: str | None = None
     parsed_source = code
-    if language == "java":
+    if lang == "java":
         inspection = inspect_java_single_unit(code)
         if inspection.has_empty_body:
             raise InvalidInputError(
                 "The method body has no statements. Paste a method with code inside it."
             )
         if inspection.callable_count == 0:
-            raise InvalidInputError(
-                "No method found. The model was trained on whole methods, so paste a complete method."
-            )
+            raise InvalidInputError(NO_FUNCTION_MESSAGE["java"])
         if inspection.callable_count > 1:
             raise InvalidInputError(
                 "Multiple methods found. The model scores one method at a time, so paste a single method."
             )
         method_source = inspection.single_callable_source or code
         parsed_source = f"class W {{\n{method_source}\n}}"
+    elif lang == "python":
+        dedented = textwrap.dedent(code).strip("\n")
+        py_inspection = inspect_python_single_unit(dedented)
+        if py_inspection.has_empty_body:
+            raise InvalidInputError(
+                "The function body has no statements. Paste a function with code inside it."
+            )
+        if py_inspection.callable_count == 0:
+            raise InvalidInputError(NO_FUNCTION_MESSAGE["python"])
+        if py_inspection.callable_count > 1:
+            raise InvalidInputError(
+                "Multiple functions found. The model scores one function at a time, so paste a single function."
+            )
+        parsed_source = textwrap.dedent(py_inspection.single_callable_source or dedented).strip("\n")
 
-    diag_res = parse_to_state_sequence(parsed_source, language=language, strip_boilerplate=True)
-    if loaded.strip_boilerplate:
+    diag_res = parse_to_state_sequence(
+        parsed_source,
+        language=lang,
+        strip_boilerplate=True,
+        state_names=state_names_tuple,
+    )
+    if lang_spec.strip_boilerplate:
         res = diag_res
     else:
-        res = parse_to_state_sequence(parsed_source, language=language, strip_boilerplate=False)
+        res = parse_to_state_sequence(
+            parsed_source,
+            language=lang,
+            strip_boilerplate=False,
+            state_names=state_names_tuple,
+        )
 
     if len(res.states) < MIN_AI_AST_STATES:
         raise InvalidInputError(
             f"Insufficient valid AST states (found {len(res.states)}, need at least {MIN_AI_AST_STATES}). "
-            "Paste a complete method."
+            "Paste a complete function."
         )
     if len(diag_res.states) < 2:
         raise InvalidInputError(
             f"Insufficient non boilerplate AST states (found {len(diag_res.states)}, need at least 2). "
-            "Paste a complete method."
+            "Paste a complete function."
         )
 
-    if language == "java" and STATE_TO_ID["FUNCTION"] not in res.states:
-        raise InvalidInputError(
-            "No method found. The model was trained on whole methods, so paste a complete method."
-        )
+    if state_names_tuple is not None:
+        fn_node = FUNCTION_NODE_TYPES.get(lang)
+        if fn_node and (fn_node not in state_names_tuple or state_names_tuple.index(fn_node) not in res.states):
+            raise InvalidInputError(NO_FUNCTION_MESSAGE.get(lang, NO_FUNCTION_MESSAGE["java"]))
+    elif lang == "java" and STATE_TO_ID["FUNCTION"] not in res.states:
+        raise InvalidInputError(NO_FUNCTION_MESSAGE["java"])
 
     diag_matrix = sequence_to_transition_matrix(
         diag_res.states,
-        num_states=bundle.num_states,
+        num_states=num_states,
         smoothing_alpha=bundle.diagnostic_smoothing_alpha,
     )
     diag_perp = transition_perplexity(
@@ -634,13 +684,13 @@ def analyze_ai_plagiarism(
         smoothing_alpha=bundle.diagnostic_smoothing_alpha,
     )
 
-    if loaded.strip_boilerplate:
+    if lang_spec.strip_boilerplate:
         scorer_matrix = diag_matrix
         scorer_perp = float(diag_perp)
     else:
         scorer_matrix = sequence_to_transition_matrix(
             res.states,
-            num_states=bundle.num_states,
+            num_states=num_states,
             smoothing_alpha=bundle.diagnostic_smoothing_alpha,
         )
         scorer_perp = float(
@@ -653,23 +703,29 @@ def analyze_ai_plagiarism(
 
     norm_code = normalize_source(
         parsed_source,
-        language=language,
-        strip_boilerplate=loaded.strip_boilerplate,
+        language=lang,
+        strip_boilerplate=lang_spec.strip_boilerplate,
     )
     features = SingleFileFeatures(
         states=res.states,
         norm_code=norm_code,
-        num_states=bundle.num_states,
+        num_states=num_states,
         transition_matrix=scorer_matrix,
         perplexity=scorer_perp,
+        language=lang,
         diagnostic_smoothing_alpha=bundle.diagnostic_smoothing_alpha,
     )
     ai_probability = float(loaded.scorer.predict_proba(features))
 
     threshold_used = (
-        loaded.threshold_low_fpr if operating_mode == "low_fpr" else loaded.threshold
+        lang_spec.threshold_low_fpr if operating_mode == "low_fpr" else lang_spec.threshold
     )
     predicted_label = int(ai_probability >= threshold_used)
+    out_state_names = (
+        list(state_names_tuple)
+        if state_names_tuple is not None
+        else list(DEFAULT_AST_STATES[:num_states])
+    )
 
     return AiPlagiarismAnalysis(
         model_used=loaded.model_id,
@@ -680,7 +736,7 @@ def analyze_ai_plagiarism(
         perplexity=float(diag_perp),
         ast_tokens=int(res.token_count),
         parse_warnings=bool(res.has_error),
-        state_names=list(DEFAULT_AST_STATES[: bundle.num_states]),
+        state_names=out_state_names,
         transition_matrix=[[float(val) for val in row] for row in diag_matrix.tolist()],
         operating_mode=operating_mode,
         input_note=input_note,

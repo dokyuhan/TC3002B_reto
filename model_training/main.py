@@ -66,9 +66,9 @@ def train(profile: TaskProfile) -> None:
 
     model = MarkovCNN(
         **info,
-        conv_channels=config.CONV_CHANNELS,
-        hidden_dim=config.HIDDEN_DIM,
-        dropout=config.DROPOUT,
+        conv_channels=profile.conv_channels,
+        hidden_dim=profile.hidden_dim,
+        dropout=profile.dropout,
         pool_size=config.POOL_SIZE,
     )
     cfg = TrainConfig(
@@ -77,7 +77,7 @@ def train(profile: TaskProfile) -> None:
         epochs=config.EPOCHS,
         patience=profile.patience,
         min_delta=profile.min_delta,
-        weight_decay=config.WEIGHT_DECAY,
+        weight_decay=profile.weight_decay,
         seed=config.SEED,
         pos_weight=pos_weight,
     )
@@ -97,6 +97,7 @@ def train(profile: TaskProfile) -> None:
         threshold=threshold,
         extra={
             "task": profile.task,
+            "language": profile.language,
             "best_epoch": best_epoch,
             "val_loss": history[best_epoch - 1]["val_loss"],
             "input_spec": input_spec,
@@ -184,6 +185,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=TASK_PAIRWISE_PLAGIARISM,
         help="Target task profile (default: pairwise_plagiarism).",
     )
+    parser.add_argument(
+        "-l",
+        "--language",
+        choices=["java", "python"],
+        default="java",
+        help="Target language for ai_plagiarism (default: java).",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("build-data", help="Build transition matrix .npz splits under dataset/processed")
     sub.add_parser("train", help="Train CNN and save best checkpoint")
@@ -215,7 +223,7 @@ def resolve_evaluate_targets(
 def main() -> None:
     """CLI entrypoint supporting `build-data`, `train`, `evaluate`, and `predict`."""
     args = build_parser().parse_args()
-    profile = get_task_profile(args.task)
+    profile = get_task_profile(args.task, language=args.language)
     if args.command == "build-data":
         build_data(profile)
     elif args.command == "train":

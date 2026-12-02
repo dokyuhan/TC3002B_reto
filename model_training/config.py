@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from src.models.registry import TASK_AI_PLAGIARISM, TASK_PAIRWISE_PLAGIARISM
@@ -83,6 +83,11 @@ class TaskProfile:
     dataset_name: str = ""
     unit: str | None = None
     include_training_metadata: bool = False
+    language: str = "java"
+    conv_channels: tuple[int, int] = CONV_CHANNELS
+    hidden_dim: int = HIDDEN_DIM
+    dropout: float = DROPOUT
+    weight_decay: float = WEIGHT_DECAY
 
     @property
     def train_path(self) -> str:
@@ -151,14 +156,14 @@ TASK_PROFILES: dict[str, TaskProfile] = {
         n_matrix_channels=1,
         symmetric_eval=False,
         sequences_path=str(ROOT / "dataset/preprocessed/human_vs_ai_java_sequences.npz"),
-        processed_dir=str(ROOT / "dataset/processed/ai_plagiarism"),
-        checkpoint_path=str(ROOT / "model_training/checkpoints/ai_plagiarism_best.pt"),
-        results_dir=RESULTS_DIR / "ai_plagiarism",
+        processed_dir=str(ROOT / "dataset/processed/ai_plagiarism/java"),
+        checkpoint_path=str(ROOT / "model_training/checkpoints/ai_plagiarism_java_best.pt"),
+        results_dir=RESULTS_DIR / "ai_plagiarism" / "java",
         models_dir=ROOT / "models" / TASK_AI_PLAGIARISM,
-        weights_name="cnn_weights.npz",
-        metadata_name="cnn_metadata.json",
+        weights_name="cnn_java_weights.npz",
+        metadata_name="cnn_java_metadata.json",
         display_name="AI Code CNN",
-        model_version="1.0.0-ai-cnn",
+        model_version="2.0.0-ai-cnn",
         strip_boilerplate=False,
         batch_size=64,
         patience=10,
@@ -171,17 +176,41 @@ TASK_PROFILES: dict[str, TaskProfile] = {
         tfidf_artifact=None,
         metadata_metrics_key="metrics",
         class_names=("human", "ai"),
+        supported_languages=("java",),
         dataset_name="OSS-forge/HumanVsAICode (Java), CC-BY-SA-4.0",
         unit="single_function",
         include_training_metadata=True,
+        language="java",
+        conv_channels=(32, 64),
+        hidden_dim=128,
+        dropout=0.1,
+        weight_decay=0.0,
     ),
 }
 
 
-def get_task_profile(task: str) -> TaskProfile:
+def get_task_profile(task: str, language: str = "java") -> TaskProfile:
     """Return the frozen `TaskProfile` for `pairwise_plagiarism` or `ai_plagiarism`."""
     normalized = str(task).strip().lower()
     if normalized not in TASK_PROFILES:
         supported = ", ".join(TASK_PROFILES)
         raise ValueError(f"Unsupported task '{task}'. Supported tasks: {supported}.")
-    return TASK_PROFILES[normalized]
+    profile = TASK_PROFILES[normalized]
+    if normalized != TASK_AI_PLAGIARISM:
+        return profile
+
+    lang = str(language).strip().lower()
+    if lang not in ("java", "python"):
+        raise ValueError(f"Unsupported AI plagiarism language '{language}'. Supported: java, python.")
+    return replace(
+        profile,
+        language=lang,
+        sequences_path=str(ROOT / f"dataset/preprocessed/human_vs_ai_{lang}_sequences.npz"),
+        processed_dir=str(ROOT / "dataset/processed/ai_plagiarism" / lang),
+        checkpoint_path=str(ROOT / f"model_training/checkpoints/ai_plagiarism_{lang}_best.pt"),
+        results_dir=RESULTS_DIR / "ai_plagiarism" / lang,
+        weights_name=f"cnn_{lang}_weights.npz",
+        metadata_name=f"cnn_{lang}_metadata.json",
+        supported_languages=(lang,),
+        dataset_name=f"OSS-forge/HumanVsAICode ({lang.title()}), CC-BY-SA-4.0",
+    )

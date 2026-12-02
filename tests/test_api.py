@@ -464,10 +464,72 @@ def test_health_and_ai_plagiarism_predict_on_bare_java_method(
     assert bal["parse_warnings"] is False
     assert bal["input_note"] is None
     assert bal["operating_mode"] == "balanced"
-    assert bal["threshold_used"] == pytest.approx(0.5)
+    assert bal["threshold_used"] == pytest.approx(0.51)
+    assert len(bal["state_names"]) == 40
+    assert len(bal["transition_matrix"]) == 40
     assert 0.0 <= bal["ai_probability"] <= 1.0
     assert low["operating_mode"] == "low_fpr"
-    assert low["threshold_used"] == pytest.approx(0.68)
+    assert low["threshold_used"] == pytest.approx(0.74)
+
+
+PYTHON_BARE_FUNCTION = """def _summarize_peaks(peaks):
+    previous = peaks[0]
+    new_peaks = [previous]
+    for pos in peaks:
+        if pos > previous + 10:
+            new_peaks.append(pos)
+        previous = pos
+    return new_peaks"""
+
+
+def test_ai_plagiarism_predict_on_python_function_and_wrong_language_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /predict/ai_plagiarism scores Python functions with 40x40 states and rejects mismatched languages."""
+    repo_models = Path(__file__).resolve().parents[1] / "models"
+    monkeypatch.setenv("MODEL_DIR", str(repo_models))
+    indented = "    " + PYTHON_BARE_FUNCTION.replace("\n", "\n    ")
+    with TestClient(app) as client:
+        bal_resp = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": indented, "language": "python"},
+        )
+        low_resp = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": PYTHON_BARE_FUNCTION, "language": "python", "operating_mode": "low_fpr"},
+        )
+        wrong_java = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": PYTHON_BARE_FUNCTION, "language": "java"},
+        )
+        wrong_python = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": JAVA_BARE_METHOD, "language": "python"},
+        )
+        py_stub = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": "def f():\n    pass\n", "language": "python"},
+        )
+        py_multi = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": "def a():\n    return 1\ndef b():\n    return 2\n", "language": "python"},
+        )
+
+    assert bal_resp.status_code == 200
+    assert low_resp.status_code == 200
+    bal = bal_resp.json()
+    low = low_resp.json()
+    assert bal["threshold_used"] == pytest.approx(0.52)
+    assert low["threshold_used"] == pytest.approx(0.79)
+    assert len(bal["state_names"]) == 40
+    assert len(bal["transition_matrix"]) == 40
+    assert 0.0 <= bal["ai_probability"] <= 1.0
+    assert wrong_java.status_code == 422
+    assert "selected language (Java)" in wrong_java.json()["detail"]
+    assert wrong_python.status_code == 422
+    assert "selected language (Python)" in wrong_python.json()["detail"]
+    assert py_stub.status_code == 422
+    assert py_multi.status_code == 422
 
 
 def test_ai_plagiarism_single_method_in_class_matches_bare_method_score(
@@ -550,7 +612,7 @@ def test_ai_plagiarism_rejects_non_method_and_short_inputs_422(
         )
         bad_lang = client.post(
             "/predict/ai_plagiarism",
-            json={"code": "def f(x): return x + 1", "language": "python"},
+            json={"code": "int f(int x) { return x + 1; }", "language": "cpp"},
         )
 
     assert empty_stub.status_code == 422
@@ -561,9 +623,8 @@ def test_ai_plagiarism_rejects_non_method_and_short_inputs_422(
     assert "No method found" in lambda_only.json()["detail"]
     assert imports_only.status_code == 422
     assert "No method found" in imports_only.json()["detail"]
-    assert bare_ctor.status_code == 200
-    assert bare_ctor.json()["parse_warnings"] is False
-    assert bare_ctor.json()["input_note"] is None
+    assert bare_ctor.status_code == 422
+    assert "No method found" in bare_ctor.json()["detail"]
     assert bad_lang.status_code == 422
 
 
