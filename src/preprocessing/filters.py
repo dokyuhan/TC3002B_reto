@@ -46,6 +46,7 @@ class JavaUnitInspection:
     has_empty_body: bool
     callable_count: int
     should_wrap_in_class: bool
+    single_callable_source: str | None = None
 
 
 @lru_cache(maxsize=1)
@@ -96,6 +97,11 @@ def inspect_java_single_unit(code: str) -> JavaUnitInspection:
     callables = _iter_callables(callable_tree.root_node)
     non_empty = sum(1 for node in callables if _callable_has_statements(node))
     empty_body = len(callables) > 0 and non_empty == 0
+    single_source = (
+        callables[0].text.decode("utf-8", errors="replace")
+        if len(callables) == 1 and callables[0].text is not None
+        else None
+    )
 
     return JavaUnitInspection(
         declares_top_level_type=has_top_level_type,
@@ -103,6 +109,7 @@ def inspect_java_single_unit(code: str) -> JavaUnitInspection:
         has_empty_body=empty_body,
         callable_count=len(callables),
         should_wrap_in_class=should_wrap,
+        single_callable_source=single_source,
     )
 
 

@@ -56,3 +56,42 @@ def test_has_empty_body_ignores_strings_and_handles_annotations_and_multi_method
     assert has_empty_body("public abstract void foo();") is True
     assert has_empty_body("public Foo(int x) { this.x = x; }") is False
     assert has_empty_body("public Foo(int x) { /* stub */ }") is True
+
+
+def test_inspect_java_single_unit_extracts_single_callable_source_and_counts_multi_method() -> None:
+    single_in_class = (
+        "import java.util.*;\n"
+        "public class Demo {\n"
+        "    public int sum(int n) {\n"
+        "        int s = 0;\n"
+        "        for (int i = 0; i < n; i++) s += i;\n"
+        "        return s;\n"
+        "    }\n"
+        "}\n"
+    )
+    insp = inspect_java_single_unit(single_in_class)
+    assert insp.callable_count == 1
+    assert insp.single_callable_source is not None
+    assert insp.single_callable_source.startswith("public int sum(int n)")
+    assert "class Demo" not in insp.single_callable_source
+    assert "import java.util" not in insp.single_callable_source
+
+    multi = (
+        "public class TwoMethods {\n"
+        "    public int a() { return 1; }\n"
+        "    public int b() { return 2; }\n"
+        "}\n"
+    )
+    multi_insp = inspect_java_single_unit(multi)
+    assert multi_insp.callable_count == 2
+    assert multi_insp.single_callable_source is None
+
+    with_local_class = (
+        "public void run() {\n"
+        "    Runnable r = new Runnable() { public void run() { System.out.println(1); } };\n"
+        "    r.run();\n"
+        "}\n"
+    )
+    local_insp = inspect_java_single_unit(with_local_class)
+    assert local_insp.callable_count == 2
+    assert local_insp.single_callable_source is None
