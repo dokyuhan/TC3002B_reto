@@ -1,5 +1,6 @@
-flowchart LR
+flowchart TD
     subgraph Training["Offline training (scripts/, model_training/)"]
+        direction LR
         T1["1. Dataset: HumanVsAICode functions"] --> T2["2. Sampling: Filter and block split"]
         T2 --> T3["3. Parser: Extract 40 AST states"]
         T3 --> T4["4. Features: Build 40x40 Markov matrix"]
@@ -8,6 +9,7 @@ flowchart LR
     end
 
     subgraph Runtime["Runtime inference (ui/, src/)"]
+        direction LR
         R1["1. UI: Submit 1 function"] --> R2["2. API: POST /predict"]
         R2 --> R3["3. Validation: Check single function"]
         R3 --> R4["4. Parser: Extract 40 AST states"]
@@ -17,6 +19,4 @@ flowchart LR
         R7 --> R8["8. UI: Render score and matrix"]
     end
 
-    T6 -.->|state_names| R4
-    T6 -.->|weights| R6
-    T6 -.->|thresholds| R7
+    Training -.->|"models/ (state_names, weights, thresholds)"| Runtime
