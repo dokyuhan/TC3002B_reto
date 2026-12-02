@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from model_training.config import get_task_profile
-from model_training.data.data_loader import load_split
+from model_training.config import LOW_FPR_TARGET, get_task_profile
+from model_training.data.data_loader import load_task_split
 from model_training.network.checkpoints import load_checkpoint, normalize_state_dict
 from model_training.training.metrics import compute_metrics, per_source, threshold_for_fpr
 from src.models.cnn_numpy import NumpyCnnClassifier
@@ -27,7 +27,6 @@ from src.models.registry import (
 
 MAX_BUNDLE_BYTES = 1_048_576  # 1 MB per model artifact set
 BALANCED_THRESHOLD = 0.5
-LOW_FPR_TARGET = 0.05
 
 
 def export_weights(state: dict, model_config: dict, path: Path) -> None:
@@ -57,6 +56,12 @@ def low_fpr_threshold(y: np.ndarray, probs: np.ndarray, target_fpr: float = LOW_
     return threshold_for_fpr(y, probs, target_fpr=target_fpr, min_threshold=BALANCED_THRESHOLD)
 
 
+def _score_split(clf: NumpyCnnClassifier, x: np.ndarray, symmetric: bool) -> np.ndarray:
+    if symmetric:
+        return clf.predict_pairs(x[:, 0], x[:, 1])
+    return clf.predict_matrices(x[:, 0])
+
+
 def main() -> None:
     """Export weights, verify PyTorch vs NumPy parity, compute metrics, and register metadata."""
     parser = argparse.ArgumentParser(description="Export trained Markov CNN to NumPy runtime format.")
@@ -75,23 +80,11 @@ def main() -> None:
     clf = NumpyCnnClassifier.load(weights_path, expected_in_channels=profile.in_channels)
 
     splits = {
-        "val": load_split(
-            profile.val_path,
-            expected_channels=profile.in_channels,
-            n_matrix_channels=profile.n_matrix_channels,
-        ),
-        "test": load_split(
-            profile.test_path,
-            expected_channels=profile.in_channels,
-            n_matrix_channels=profile.n_matrix_channels,
-        ),
+        "val": load_task_split(profile, profile.val_path),
+        "test": load_task_split(profile, profile.test_path),
     }
     if profile.ir_plag_path:
-        splits["ir_plag"] = load_split(
-            profile.ir_plag_path,
-            expected_channels=profile.in_channels,
-            n_matrix_channels=profile.n_matrix_channels,
-        )
+        splits["ir_plag"] = load_task_split(profile, profile.ir_plag_path)
 
     X = splits["test"]["X"]
     with torch.no_grad():
@@ -100,18 +93,16 @@ def main() -> None:
     print(f"Max torch vs numpy logit diff (test): {diff:.2e}")
     assert diff < 1e-4, "NumPy and PyTorch forward passes diverged"
 
-    if profile.in_channels == 3:
-        probs = {k: clf.predict_pairs(d["X"][:, 0], d["X"][:, 1]) for k, d in splits.items()}
-        thr_balanced = float(
-            profile.threshold_override if profile.threshold_override is not None else BALANCED_THRESHOLD
-        )
-        thr_low = low_fpr_threshold(splits["val"]["y"], probs["val"], profile.low_fpr_target)
-    else:
-        probs = {k: clf.predict_matrices(d["X"][:, 0]) for k, d in splits.items()}
-        thr_balanced = float(
-            profile.threshold_override if profile.threshold_override is not None else ckpt["threshold"]
-        )
-        thr_low = threshold_for_fpr(splits["val"]["y"], probs["val"], profile.low_fpr_target)
+    probs = {k: _score_split(clf, d["X"], profile.symmetric_eval) for k, d in splits.items()}
+    thr_balanced = float(
+        profile.threshold_override if profile.threshold_override is not None else ckpt["threshold"]
+    )
+    thr_low = threshold_for_fpr(
+        splits["val"]["y"],
+        probs["val"],
+        target_fpr=profile.low_fpr_target,
+        min_threshold=profile.min_low_fpr_threshold,
+    )
 
     print(
         f"Thresholds ({profile.task}): balanced={thr_balanced:.2f} | "
@@ -133,7 +124,12 @@ def main() -> None:
     metrics_block: dict[str, object] = {}
     for mode, thr in (("balanced", thr_balanced), ("low_fpr", thr_low)):
         for name, split_data in splits.items():
-            m = compute_metrics(split_data["y"], probs[name], thr)
+            m = compute_metrics(
+                split_data["y"],
+                probs[name],
+                thr,
+                class_names=profile.class_names_map,
+            )
             metrics_block[f"{mode}_{name}"] = {k: m[k] for k in metric_keys}
             print(
                 f"  {mode:8s} {name:8s} acc={m['accuracy']:.3f} bal_acc={m['balanced_accuracy']:.3f} "
@@ -142,7 +138,11 @@ def main() -> None:
             )
             if name == "test" and "source" in split_data:
                 metrics_block[f"{mode}_test_per_source"] = per_source(
-                    split_data["source"], split_data["y"], probs[name], thr
+                    split_data["source"],
+                    split_data["y"],
+                    probs[name],
+                    thr,
+                    class_names=profile.class_names_map,
                 )
 
     meta_path = profile.models_dir / profile.metadata_name
@@ -159,21 +159,19 @@ def main() -> None:
         "smoothing_alpha": 0.0,
         "num_states": n_states,
         "strip_boilerplate": profile.strip_boilerplate,
-        "supported_languages": ["java"],
+        "supported_languages": list(profile.supported_languages),
         "input_channels": profile.in_channels,
         "dataset": profile.dataset_name,
     }
     if profile.unit:
         meta["unit"] = profile.unit
-    if profile.task == TASK_AI_PLAGIARISM:
+    if profile.include_training_metadata:
         meta["training"] = {
             "best_epoch": extra.get("best_epoch"),
             "pos_weight": extra.get("pos_weight"),
             "excluded_sources": extra.get("excluded_sources", []),
         }
-        meta["metrics"] = metrics_block
-    else:
-        meta["cnn_metrics"] = metrics_block
+    meta[profile.metadata_metrics_key] = metrics_block
 
     write_model_metadata(meta_path, meta)
     ensure_manifest_entry(
@@ -182,8 +180,8 @@ def main() -> None:
         metadata_filename=profile.metadata_name,
         task=profile.task,
         num_states=n_states,
-        default_model="cnn" if profile.task == TASK_AI_PLAGIARISM else None,
-        tfidf_artifact=None if profile.task == TASK_AI_PLAGIARISM else "tfidf_baseline.joblib",
+        default_model=profile.default_model,
+        tfidf_artifact=profile.tfidf_artifact,
     )
     total_bytes = weights_path.stat().st_size + meta_path.stat().st_size
     if total_bytes >= MAX_BUNDLE_BYTES:

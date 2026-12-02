@@ -1,4 +1,4 @@
-"""Verify numerical parity between PyTorch `PlagiarismCNN` and NumPy `NumpyCnnClassifier`.
+"""Verify numerical parity between PyTorch `AiCodeCNN`/`PlagiarismCNN` and `NumpyCnnClassifier`.
 
 Requires PyTorch; skipped automatically when torch is not installed in the environment.
 Run with: `uv run --group train pytest tests/test_numpy_parity.py`

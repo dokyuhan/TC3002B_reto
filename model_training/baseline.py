@@ -16,7 +16,7 @@ from sklearn.linear_model import LogisticRegression
 
 from model_training import config
 from model_training.config import get_task_profile
-from model_training.data.data_loader import exclude_sources, load_split
+from model_training.data.data_loader import load_task_split
 from model_training.training.metrics import (
     compute_metrics,
     format_per_source,
@@ -43,22 +43,8 @@ def main() -> None:
     args = parser.parse_args()
     profile = get_task_profile(args.task)
 
-    train = exclude_sources(
-        load_split(
-            profile.train_path,
-            expected_channels=profile.in_channels,
-            n_matrix_channels=profile.n_matrix_channels,
-        ),
-        profile.exclude_train_sources,
-    )
-    val = exclude_sources(
-        load_split(
-            profile.val_path,
-            expected_channels=profile.in_channels,
-            n_matrix_channels=profile.n_matrix_channels,
-        ),
-        profile.exclude_train_sources,
-    )
+    train = load_task_split(profile, profile.train_path, apply_source_exclusions=True)
+    val = load_task_split(profile, profile.val_path, apply_source_exclusions=True)
     class_weight = "balanced" if profile.pos_weight == "auto" else None
     model = LogisticRegression(
         max_iter=2000,
@@ -78,15 +64,17 @@ def main() -> None:
 
     results = {}
     for name, path in eval_splits:
-        d = load_split(
-            path,
-            expected_channels=profile.in_channels,
-            n_matrix_channels=profile.n_matrix_channels,
-        )
+        d = load_task_split(profile, path)
         probs = model.predict_proba(flat(d))[:, 1]
-        metrics = compute_metrics(d["y"], probs, threshold)
+        metrics = compute_metrics(d["y"], probs, threshold, class_names=profile.class_names_map)
         if "source" in d:
-            metrics["per_source"] = per_source(d["source"], d["y"], probs, threshold)
+            metrics["per_source"] = per_source(
+                d["source"],
+                d["y"],
+                probs,
+                threshold,
+                class_names=profile.class_names_map,
+            )
             print(format_summary(metrics, f"Logistic baseline ({profile.task}): {name}"))
             print(format_per_source(metrics["per_source"]), "\n")
         else:

@@ -4,7 +4,7 @@
   "display_name": "AI Code CNN",
   "artifact": "cnn_weights.npz",
   "model_version": "1.0.0-ai-cnn",
-  "threshold": 0.49999999999999994,
+  "threshold": 0.5,
   "threshold_low_fpr": 0.68,
   "smoothing_alpha": 0.0,
   "num_states": 12,
@@ -31,7 +31,7 @@
       "roc_auc": 0.8267070529308245,
       "pr_auc": 0.924122154004555,
       "n_samples": 10387,
-      "threshold": 0.49999999999999994
+      "threshold": 0.5
     },
     "balanced_test": {
       "accuracy": 0.7031189461449051,
@@ -43,7 +43,7 @@
       "roc_auc": 0.8225380711815038,
       "pr_auc": 0.9213907113491276,
       "n_samples": 10324,
-      "threshold": 0.49999999999999994
+      "threshold": 0.5
     },
     "balanced_test_per_source": {
       "chatgpt": {

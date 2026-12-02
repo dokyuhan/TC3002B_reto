@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -51,36 +52,34 @@ def build_single_split(npz: np.lib.npyio.NpzFile, split: str) -> dict[str, np.nd
     return out
 
 
-def convert(sequences_path: str | Path, out_dir: str | Path) -> dict[str, Path]:
-    """Convert a pairwise `*_sequences.npz` archive into `train`, `val`, and `test` splits."""
+def _convert_splits(
+    sequences_path: str | Path,
+    out_dir: str | Path,
+    required_key_suffix: str,
+    builder: Callable[[np.lib.npyio.NpzFile, str], dict[str, np.ndarray]],
+) -> dict[str, Path]:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths: dict[str, Path] = {}
     with np.load(sequences_path) as npz:
         for split in SPLITS:
-            if f"{split}_tokens_a" not in npz.files:
+            if f"{split}_{required_key_suffix}" not in npz.files:
                 raise KeyError(
                     f"{sequences_path} is missing split '{split}' (found {npz.files[:6]}...)"
                 )
             paths[split] = out_dir / f"{split}.npz"
-            np.savez(paths[split], **build_split(npz, split))
+            np.savez(paths[split], **builder(npz, split))
     return paths
+
+
+def convert(sequences_path: str | Path, out_dir: str | Path) -> dict[str, Path]:
+    """Convert a pairwise `*_sequences.npz` archive into `train`, `val`, and `test` splits."""
+    return _convert_splits(sequences_path, out_dir, "tokens_a", build_split)
 
 
 def convert_single_file(sequences_path: str | Path, out_dir: str | Path) -> dict[str, Path]:
     """Convert a single function `*_sequences.npz` archive into `train`, `val`, and `test` splits."""
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    paths: dict[str, Path] = {}
-    with np.load(sequences_path) as npz:
-        for split in SPLITS:
-            if f"{split}_tokens" not in npz.files:
-                raise KeyError(
-                    f"{sequences_path} is missing split '{split}' (found {npz.files[:6]}...)"
-                )
-            paths[split] = out_dir / f"{split}.npz"
-            np.savez(paths[split], **build_single_split(npz, split))
-    return paths
+    return _convert_splits(sequences_path, out_dir, "tokens", build_single_split)
 
 
 def convert_diagnostic(sequences_path: str | Path, out_path: str | Path) -> Path:

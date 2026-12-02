@@ -52,7 +52,7 @@ uv run pytest
 
 ## Run the app
 
-The app loads all registered artifacts from `models/manifest.json`.
+The app loads each task's registered artifacts from `models/pairwise_plagiarism/manifest.json` and `models/ai_plagiarism/manifest.json`.
 
 **Option 1: two terminals (development).**
 

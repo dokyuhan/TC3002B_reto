@@ -1,249 +1,170 @@
-# model_training: how the CNN is built, trained, tested and exported
+# model_training: training, evaluating, and exporting the AST Markov CNNs
 
-This folder holds everything needed to **train and test** the plagiarism CNN with PyTorch. The app does not use this code at runtime: it only uses the weights that `export_numpy.py` copies into `../models/`.
+This folder holds everything needed to **train, evaluate, baseline, and export** both PyTorch CNN models in this repository:
 
-Run every command from the **repository root**, with `uv run --group train` (this installs PyTorch the first time).
+* **`pairwise_plagiarism` (`PlagiarismCNN`, 3 channels):** compares two Java files via `[P_A, P_B, P_A - P_B]` on `ConPlag` (with zero shot evaluation on `IR Plag`).
+* **`ai_plagiarism` (`AiCodeCNN`, 1 channel):** classifies a single Java method as human written or AI generated via `[P]` on `OSS-forge/HumanVsAICode`.
+
+The production FastAPI app does not import `model_training/` or PyTorch at runtime: it loads only the exported `.npz` weights, metadata JSON, and task manifests written by `export_numpy.py` into `../models/<task>/`.
+
+Run every command from the **repository root** with `uv run --group train` (installs CPU PyTorch on first use).
 
 ```bash
-uv run --group train python -m model_training.main build-data     # 1. AST sequences -> matrices
-uv run --group train python -m model_training.main train          # 2. train, keep the best epoch
-uv run --group train python -m model_training.main evaluate       # 3. test on ConPlag test
-uv run --group train python -m model_training.main evaluate --ir-plag   # 3b. test on unseen IR Plag
-uv run --group train python -m model_training.export_numpy        # 4. copy the weights into the app
-uv run --group train python -m model_training.baseline            # (optional) logistic baseline
-uv run --group train python -m pytest tests/test_numpy_parity.py # (optional) torch vs numpy check
+# Pairwise Plagiarism (default --task pairwise_plagiarism)
+uv run --group train python -m model_training.main --task pairwise_plagiarism build-data
+uv run --group train python -m model_training.main --task pairwise_plagiarism train
+uv run --group train python -m model_training.main --task pairwise_plagiarism evaluate
+uv run --group train python -m model_training.main --task pairwise_plagiarism evaluate --ir-plag
+uv run --group train python -m model_training.export_numpy --task pairwise_plagiarism
+uv run --group train python -m model_training.baseline --task pairwise_plagiarism
+
+# AI Plagiarism (single function human vs AI)
+uv run --group train python -m model_training.main --task ai_plagiarism build-data
+uv run --group train python -m model_training.main --task ai_plagiarism train
+uv run --group train python -m model_training.main --task ai_plagiarism evaluate
+uv run --group train python -m model_training.export_numpy --task ai_plagiarism
+uv run --group train python -m model_training.baseline --task ai_plagiarism
+
+# Optional: verify PyTorch vs NumPy numerical parity for both 1 channel and 3 channel CNNs
+uv run --group train python -m pytest tests/test_numpy_parity.py
 ```
 
 ## 1. The idea
 
-Two Java programs are compared through the **structure** of their code, not their text.
+Programs are represented by their **AST structural flow**, independent of identifier names and formatting:
 
-* Each program becomes a sequence of 12 AST states (`IMPORT`, `FUNCTION`, `CLASS`, `ASSIGN`, `IF`, `FOR`, `WHILE`, `CALL`, `RETURN`, `EXCEPTION`, `OP`, `OTHER`). This step is done by `src/preprocessing` and `scripts/build_datasets.py`.
-* The sequence becomes a **12 x 12 Markov transition matrix**: cell `(i, j)` is the probability that state `j` follows state `i`. Each row sums to 1, or is all zeros if the state never appears.
-* A pair of programs becomes a tensor with **3 channels**: `P_A`, `P_B` and `P_A - P_B` (signed difference). Shape `(3, 12, 12)`.
-* The CNN reads that tensor and outputs one number, the probability that the pair is plagiarized.
+* Each Java program or method becomes a sequence of 12 AST states (`IMPORT`, `FUNCTION`, `CLASS`, `ASSIGN`, `IF`, `FOR`, `WHILE`, `CALL`, `RETURN`, `EXCEPTION`, `OP`, `OTHER`), built by `src/preprocessing/` and `scripts/build_datasets.py` (pairwise) or `scripts/build_human_vs_ai.py` (AI plagiarism).
+* Each sequence becomes an unsmoothed (`alpha = 0.0`) **12 x 12 first order Markov transition matrix** `P`: cell `(i, j)` is the empirical probability that state `j` follows state `i`. Empty states have all zero rows.
+* For `pairwise_plagiarism`, each pair becomes a 3 channel tensor `[P_A, P_B, P_A - P_B]` of shape `(3, 12, 12)` (`y = 1` plagiarized, `y = 0` clean).
+* For `ai_plagiarism`, each function becomes a 1 channel tensor `[P]` of shape `(1, 12, 12)` (`y = 1` AI generated, `y = 0` human written).
 
-**Labels.** `y = 1` means the pair is plagiarized, `y = 0` means it is not. The labels come from ConPlag verdicts and from the IR Plag folders (`plagiarized/` and `non-plagiarized/`). They do not say whether code was written by an AI.
+**Why a CNN on a transition matrix?** It is an empirical hypothesis rather than a spatial prior, because AST states do not have natural 2D pixel adjacency. The flattened logistic regression baseline (`baseline.py`) exists for both tasks to verify whether the CNN learns nonlinear structure beyond a linear model.
 
-**Why a CNN on a transition matrix?** It is a hypothesis, not a fact. Matrix positions are AST categories, not neighbouring pixels, so convolution is not a natural fit. The logistic regression baseline (`baseline.py`) exists to show whether the CNN learns something a linear model cannot.
+## 2. Pipelines by task
 
-## 2. The process, step by step
+### `pairwise_plagiarism`
 
 ```
-dataset/preprocessed/conplag_v2_sequences.npz     AST state sequences (from scripts/build_datasets.py)
+dataset/preprocessed/conplag_v2_sequences.npz     AST state sequences (scripts/build_datasets.py)
 dataset/preprocessed/ir_plag_sequences.npz
-        |  main.py build-data   (data/build_matrices.py)
+        |  main.py --task pairwise_plagiarism build-data   (data/build_matrices.py)
         v
-dataset/processed/{train,val,test,ir_plag}.npz    X (N,3,12,12), y, group
-        |  main.py train        (training/trainer.py)
+dataset/processed/{train,val,test,ir_plag}.npz    X (N,3,12,12), y, group[, levels]
+        |  main.py --task pairwise_plagiarism train        (training/trainer.py)
         v
-model_training/checkpoints/best.pt                best weights + saved threshold
-dataset/results/history.json                      loss and metrics per epoch
-        |  main.py evaluate     (training/metrics.py)
+model_training/checkpoints/best.pt                best weights + validation threshold
+dataset/results/history.json                      per epoch loss, accuracy, F1
+        |  main.py --task pairwise_plagiarism evaluate [--ir-plag]
         v
 dataset/results/test_metrics.json, ir_plag_metrics.json
-        |  export_numpy.py
+        |  export_numpy.py --task pairwise_plagiarism
         v
-models/pairwise_plagiarism/cnn_weights.npz + cnn_metadata.json    registered in models/pairwise_plagiarism/manifest.json
+models/pairwise_plagiarism/cnn_weights.npz + cnn_metadata.json + manifest.json
 ```
 
-**Data splits.**
+* Splits are grouped by programming problem (`562` train, `168` val, `181` test on ConPlag v2; `460` zero shot diagnostic pairs on IR Plag).
+* At inference and export time, predictions are symmetrized by averaging `P(A, B)` and `P(B, A)`.
 
-| File | Source | Used for |
-|---|---|---|
-| `train.npz` (562 pairs) | ConPlag v2 | Learning the weights |
-| `val.npz` (168 pairs) | ConPlag v2 | Choosing the best epoch (early stopping) and the thresholds |
-| `test.npz` (181 pairs) | ConPlag v2 | Final score on held-out data |
-| `ir_plag.npz` (460 pairs) | IR Plag | Final score on a dataset the model never saw; never used for training |
-
-The ConPlag splits are separated **by programming problem**, so the same problem never appears in two splits. Splitting by pair would leak information and inflate the scores.
-
-**Training (`main.py train`).**
-
-1. Fix the random seed and choose the device (`cuda`, then `mps`, then `cpu`).
-2. Load `train.npz` and `val.npz`, and read the number of channels and states from the data.
-3. Build the CNN and train it with Adam and a binary cross-entropy loss.
-4. After each epoch, compute loss, accuracy and F1 on train and validation. Whenever the validation loss improves, save a checkpoint.
-5. Stop when the validation loss has not improved for `PATIENCE` epochs, and restore the best weights.
-6. Pick a threshold on the validation set (the one with the best F1, ties broken toward 0.5) and save it in the checkpoint.
-7. Write the per-epoch history to `dataset/results/history.json`.
-
-**Evaluation (`main.py evaluate`).** Loads the checkpoint, predicts on the chosen `.npz`, and computes metrics at the threshold in `config.THRESHOLD` (0.5). For IR Plag it also prints accuracy per level (`L1` to `L6` are plagiarism levels, `NON_PLAG` is non-plagiarized code).
-
-**Export (`export_numpy.py`).** The app runs the network with numpy, so it does not need PyTorch. This script copies the weights, checks that numpy and PyTorch give the same output, evaluates the version the app uses, and writes the thresholds and metrics to the metadata file.
-
-## 3. The network
-
-Defined in `network/cnn_torch.py`. With the default configuration (`CONV_CHANNELS = (16, 32)`), the shapes for one pair are:
+### `ai_plagiarism`
 
 ```
-input                    (3, 12, 12)
+dataset/preprocessed/human_vs_ai_sequences.npz    block disjoint AST sequences (scripts/build_human_vs_ai.py)
+        |  main.py --task ai_plagiarism build-data         (data/build_matrices.py)
+        v
+dataset/processed/ai_plagiarism/{train,val,test}.npz   X (N,1,12,12), y, source
+        |  main.py --task ai_plagiarism train              (training/trainer.py)
+        v
+model_training/checkpoints/ai_plagiarism/best.pt       best weights + validation threshold
+dataset/results/ai_plagiarism/history.json             per epoch loss, accuracy, F1
+        |  main.py --task ai_plagiarism evaluate
+        v
+dataset/results/ai_plagiarism/test_metrics.json        overall + per source breakdown
+        |  export_numpy.py --task ai_plagiarism
+        v
+models/ai_plagiarism/cnn_weights.npz + cnn_metadata.json + manifest.json
+```
+
+* `scripts/build_human_vs_ai.py` filters out top level type declarations and empty stubs using `src/preprocessing/filters.py` (`inspect_java_single_unit`), wraps standalone methods in `class W { ... }` before Tree Sitter parsing, and splits into contiguous index blocks (`train`, `val`, `test`) so correlated source rows do not leak across splits.
+* `TaskProfile` for `ai_plagiarism` sets `exclude_train_val_sources=("codellama",)` so CodeLlama functions stay held out during training and validation while appearing in test `per_source` reporting.
+
+## 3. The network (`network/cnn_torch.py`)
+
+Both tasks share `MarkovCNN`, with thin task subclasses `PlagiarismCNN` (`in_channels = 3`) and `AiCodeCNN` (`in_channels = 1`):
+
+```
+input                    (C, 12, 12)   C = 3 (pairwise) or C = 1 (ai_plagiarism)
 Conv 3x3, pad 1 + ReLU   (16, 12, 12)
 MaxPool 2x2              (16, 6, 6)
 Conv 3x3, pad 1 + ReLU   (32, 6, 6)
 AdaptiveAvgPool 4x4      (32, 4, 4)
 Flatten                  512
 Dropout + Linear + ReLU  64
-Dropout + Linear         1      <- logit; sigmoid gives P(plagiarism)
+Dropout + Linear         1             logit -> sigmoid probability
 ```
 
-That is about 38,000 trainable parameters. Training uses 562 pairs, so the model is deliberately small.
+The compact backbone (~38k parameters) keeps overfitting controlled and executes in pure NumPy inside `src/models/cnn_numpy.py`.
 
 ## 4. Configuration (`config.py`)
 
-Everything you tune is in this one file. Paths are computed from the repository root, so the commands work from any folder.
+Shared hyperparameters and per task `TaskProfile` definitions live in `model_training/config.py`.
 
 | Setting | Value | Meaning |
 |---|---|---|
-| `EPOCHS` | 100 | Maximum number of epochs |
-| `BATCH_SIZE` | 32 | Samples per update |
-| `LEARNING_RATE` | 1e-3 | Adam step size |
-| `WEIGHT_DECAY` | 1e-4 | L2 regularization |
-| `PATIENCE` | 15 | Epochs without improvement before stopping (`None` disables early stopping) |
-| `MIN_DELTA` | 1e-3 | Minimum validation-loss drop that counts as an improvement |
-| `SEED` | 42 | Seed for reproducible runs |
-| `DEVICE` | `auto` | `auto`, `cpu`, `cuda` or `mps` |
-| `CONV_CHANNELS` | (16, 32) | Filters in the two convolution layers |
-| `HIDDEN_DIM` | 64 | Units in the hidden linear layer |
-| `DROPOUT` | 0.4 | Dropout probability |
-| `POOL_SIZE` | 4 | Output size of the adaptive pooling |
-| `THRESHOLD` | 0.5 | Decision threshold at evaluation (`None` uses the one saved in the checkpoint) |
+| `EPOCHS` | `100` | Maximum training epochs |
+| `BATCH_SIZE` | `32` | Pairwise mini batch size (`64` in `ai_plagiarism` profile) |
+| `LEARNING_RATE` | `1e-3` | Adam learning rate |
+| `WEIGHT_DECAY` | `1e-4` | L2 weight decay |
+| `PATIENCE` | `15` | Early stopping patience on validation loss (`10` in `ai_plagiarism` profile) |
+| `MIN_DELTA` | `1e-3` | Minimum validation loss improvement |
+| `SEED` | `42` | Global reproducibility seed |
+| `DEVICE` | `auto` | `auto`, `cpu`, `cuda`, or `mps` |
+| `CONV_CHANNELS` | `(16, 32)` | Filters in the two convolution layers |
+| `HIDDEN_DIM` | `64` | Units in the hidden linear layer |
+| `DROPOUT` | `0.4` | Dropout probability |
+| `POOL_SIZE` | `4` | Adaptive average pooling output grid size |
+| `LOW_FPR_TARGET` | `0.05` | Validation target false positive rate for `threshold_low_fpr` |
 
-If you change the architecture settings, retrain and run `export_numpy.py` again. The saved `best.pt` only works with the architecture it was trained with.
+Each `TaskProfile` returned by `get_task_profile(task)` configures task specific paths, channel count, `symmetric` flag, `exclude_train_val_sources`, `class_names`, `supported_languages`, `default_model`, `tfidf_artifact`, and `min_low_fpr_threshold`.
 
-## 5. Function reference
+## 5. Module reference
 
-### `main.py`: command line entry point
-
-| Function | What it does |
-|---|---|
-| `build_data()` | Converts the AST sequences in `dataset/preprocessed` into the matrices in `dataset/processed` (train, val, test and IR Plag). |
-| `train()` | Runs the full training described above and saves `best.pt` and `history.json`. |
-| `evaluate(data_path, out_path)` | Evaluates the checkpoint on a `.npz`, prints the metrics, adds the per-level breakdown when the file has `levels`, and saves a JSON. Options: `--data`, `--out`, `--ir-plag`. |
-| `predict(index)` | Prints the probability and label for the examples of `PREDICT_INPUT_PATH`, or for one example with `--index`. |
-| `main()` | Parses the command (`build-data`, `train`, `evaluate`, `predict`) and calls the right function. |
-
-### `config.py`
-
-Constants only (paths and hyperparameters, see section 4). `ROOT` is the repository root.
-
-### `data/build_matrices.py`: sequences to matrices
+### `main.py`
 
 | Function | What it does |
 |---|---|
-| `_matrices(tokens, offsets, n_states)` | The sequences are stored as one long array plus offsets. This cuts the array into programs and builds one transition matrix per program, using `src.features.markov` with no smoothing. Returns `(N, K, K)`. |
-| `build_split(npz, split)` | Builds the three channels (A, B, A - B) for one split and returns `X`, `y` and `group`. |
-| `convert(sequences_path, out_dir)` | Writes `train.npz`, `val.npz` and `test.npz` from a sequences archive. |
-| `convert_diagnostic(sequences_path, out_path)` | Writes the single IR Plag file, including the `levels` column used for the per-level report. |
+| `build_parser()` | Builds the torch free CLI argument parser (`--task`, `build-data`, `train`, `evaluate`, `predict`). |
+| `resolve_evaluate_targets(profile, args)` | Resolves target `.npz` and metrics JSON paths, rejecting `--ir-plag` on tasks without `ir_plag_path`. |
+| `build_data(profile)` | Converts preprocessed AST sequences into task `.npz` matrix splits. |
+| `train(profile)` | Loads train/val splits via `load_task_split`, trains `MarkovCNN`, selects validation threshold, and writes checkpoint + history. |
+| `evaluate(profile, data_path, out_path)` | Evaluates the checkpoint, computing `per_level` when `levels` exist and `per_source` when `source` exists. |
+| `predict(profile, index, data_path)` | Prints probabilities and binary labels for a split or single sample index. |
 
-### `data/features.py`: input checks
+### `data/`
 
-| Name | What it does |
-|---|---|
-| `INPUT_SPEC` | Records how the inputs were built (rows normalized). It is saved inside the checkpoint. |
-| `N_MATRIX_CHANNELS` | Number of true transition-matrix channels (2). Extra channels are derived. |
-| `validate_transition_matrices(P)` | Checks values are finite, in [0, 1], and each row sums to 1 (or 0 if empty). |
-| `validate_features(X)` | Checks `X` is `(N, C, K, K)` with square matrices. The first two channels must be transition matrices. Derived channels (A - B) only need to be finite and within [-1, 1]. |
+* `build_matrices.py`: builds unsmoothed transition matrices via `_matrices`, with unified `_convert_splits` backing `convert` (3 channel pairwise), `convert_single_file` (1 channel AI plagiarism), and `convert_diagnostic` (IR Plag with `levels`).
+* `features.py`: validates transition matrix bounds/row sums (`validate_transition_matrices`) and 1 channel or 3 channel feature tensors (`validate_features`).
+* `data_loader.py`: `load_split`, `exclude_sources`, `load_task_split` (applies profile source exclusions cleanly across `main.py`, `baseline.py`, `export_numpy.py`), `get_data_info`, and lazy torch `make_dataloader`.
+* `dataset.py`: `PlagiarismDataset` wrapping `(X, y)` as PyTorch `float32` tensors.
 
-### `data/data_loader.py`: loading
+### `network/`
 
-| Function | What it does |
-|---|---|
-| `_load_npz(path)` | Reads a `.npz` and requires the keys `X` and `y` (`group` is optional). |
-| `load_split(path)` | Loads and validates one split: checks the file, the shape of `X`, that `y` has only 0 and 1, and converts to `float32` and `int64`. |
-| `get_data_info(X)` | Returns the number of channels and of states, read from the shape of `X`. |
-| `make_dataloader(data, batch_size, shuffle, seed)` | Wraps the data in a PyTorch `DataLoader`. With a seed, the shuffling is reproducible. |
+* `cnn_torch.py`: `AdaptiveAvgPool2dMPS`, `MarkovCNN`, `PlagiarismCNN`, and `AiCodeCNN`.
+* `checkpoints.py`: `save_checkpoint` and `load_checkpoint` (reconstructs `MarkovCNN` with plain Python metadata).
+* `predictor.py`: `Predictor` and `predict(..., symmetric=None)`; defaults `symmetric` to `True` for 3 channel checkpoints and `False` for 1 channel checkpoints.
 
-### `data/dataset.py`
+### `training/`
 
-| Name | What it does |
-|---|---|
-| `PlagiarismDataset` | A PyTorch `Dataset` holding `X` and `y` as `float32` tensors. `__len__` returns the number of samples and `__getitem__` returns one `(matrices, label)` pair. |
+* `trainer.py`: `TrainConfig`, `EarlyStopping`, `train_one_epoch`, `run_inference`, and `fit`.
+* `metrics.py`: `compute_metrics`, `select_threshold` (rounded grid search maximizing validation F1), `threshold_for_fpr` (vectorized negative score sweep), `per_level`, `per_source`, `format_summary`, and `save_metrics`.
 
-### `network/cnn_torch.py`: the model
+### `baseline.py` and `export_numpy.py`
 
-| Name | What it does |
-|---|---|
-| `AdaptiveAvgPool2dMPS` | An adaptive average pooling that falls back to the CPU on Apple GPUs when the size is not divisible, a case MPS does not support. |
-| `PlagiarismCNN` | The network of section 3. `forward(x)` takes `(B, C, K, K)` and returns one logit per sample. `from_config(config)` rebuilds a model from the saved configuration. |
+* `baseline.py`: flattens `(C, 12, 12)` matrices into `C * 144` vectors, trains `LogisticRegression` on the active task's train split, selects validation threshold, and reports test (+ IR Plag or per source) metrics.
+* `export_numpy.py`: exports PyTorch weights to `models/<task>/cnn_weights.npz`, asserts PyTorch vs `NumpyCnnClassifier` parity (`max |diff| < 1e-4`), computes `balanced` and `low_fpr` thresholds on validation, writes `cnn_metadata.json`, and updates `models/<task>/manifest.json`.
 
-### `network/checkpoints.py`: saving and loading
+## 6. Known limits
 
-| Function | What it does |
-|---|---|
-| `_plain(obj)` | Forces plain Python types (through JSON), so checkpoints never contain numpy objects. |
-| `save_checkpoint(path, model, threshold, extra)` | Saves the weights, the model configuration, the threshold and extra data (best epoch, validation loss, input spec). |
-| `load_checkpoint(path, device)` | Rebuilds the model in evaluation mode and returns it with the checkpoint dictionary. |
-
-### `network/predictor.py`: using a trained model
-
-| Name | What it does |
-|---|---|
-| `Predictor(checkpoint_path, device, threshold)` | Loads a checkpoint. Uses the saved threshold unless you pass one (must be between 0 and 1). |
-| `Predictor._prepare(X)` | Accepts one example `(C, K, K)` or a batch, validates it, and checks it matches the model. |
-| `Predictor.predict_proba(X)` | Returns the probability of plagiarism for each sample. |
-| `Predictor.predict(X)` | Returns the probabilities and the 0/1 labels at the threshold. |
-| `predict(X, checkpoint_path, ...)` | A one-line shortcut that loads the model and predicts. |
-
-### `training/trainer.py`: the training loop
-
-| Name | What it does |
-|---|---|
-| `TrainConfig` | The training hyperparameters in one object. |
-| `EarlyStopping` | `step(value)` records the validation loss and returns `True` if it improved. `should_stop` becomes `True` after `patience` epochs without improvement. |
-| `train_one_epoch(...)` | One pass over the training data: forward, loss, backpropagation, weight update. Returns the average loss. |
-| `run_inference(model, loader, device, criterion)` | Evaluates without updating weights. Returns the loss (if a criterion is given), the probabilities and the labels. |
-| `fit(...)` | The full loop: trains epoch by epoch, records the history, saves a checkpoint on every improvement, stops early, and restores the best weights. Returns the history and the best epoch. |
-
-### `training/metrics.py`: measuring results
-
-| Function | What it does |
-|---|---|
-| `compute_metrics(y_true, probs, threshold)` | Accuracy, precision, recall, F1, false positive rate, PR-AUC and the confusion matrix `[[TN, FP], [FN, TP]]`. |
-| `select_threshold(y_true, probs)` | Finds the threshold with the best F1 (ties go to the one closest to 0.5). Use it on validation only. |
-| `format_summary(m, title)` | Turns the metrics dictionary into readable text for the terminal. |
-| `save_metrics(path, metrics)` | Writes the metrics as JSON, creating the folder if needed. |
-
-### `utils.py`
-
-| Function | What it does |
-|---|---|
-| `set_seed(seed)` | Fixes the random seed of Python, numpy and PyTorch, so runs are reproducible. |
-| `get_device(name)` | Chooses the device. `auto` prefers CUDA, then MPS, then CPU. |
-
-### `baseline.py`: reference model
-
-| Function | What it does |
-|---|---|
-| `flat(split)` | Flattens each `(3, 12, 12)` sample into a vector of 432 numbers. |
-| `main()` | Trains a logistic regression on those vectors, picks its threshold on validation, evaluates on val, test and IR Plag, and saves `dataset/results/baseline_metrics.json`. |
-
-The baseline uses the default settings and no tuning. It shows how much of the result is possible without a neural network.
-
-### `export_numpy.py`: from training to the app
-
-| Function | What it does |
-|---|---|
-| `export_weights(state, model_config, path)` | Saves the layer weights from the PyTorch model into `cnn_weights.npz`. |
-| `low_fpr_threshold(y, probs)` | The lowest threshold, at or above 0.5, with a validation false positive rate of 5% or less. |
-| `main()` | Exports the weights, checks that numpy and PyTorch match (stops if they differ by more than 1e-4), evaluates the version the app uses (probabilities averaged over `(A, B)` and `(B, A)`), writes `models/pairwise_plagiarism/cnn_metadata.json`, and registers the model in `models/pairwise_plagiarism/manifest.json`. |
-
-### `tests/test_numpy_parity.py`
-
-Builds random PyTorch networks, exports them, and checks that the numpy version in `src/models/cnn_numpy.py` gives the same logits. It is skipped when PyTorch is not installed.
-
-## 6. Why these choices
-
-* **Early stopping on validation loss.** With 562 training pairs the model overfits quickly. Stopping at the best epoch is the cheapest protection.
-* **The threshold is not chosen on test.** Choosing it on the test set would make the reported score too optimistic. Validation selects the saved threshold. The fixed `THRESHOLD = 0.5` in `config.py` is used for the reported results because the validation-chosen threshold changed a lot between runs.
-* **A signed difference channel.** It gives the network the comparison between the two programs directly, instead of making it learn that comparison from two separate matrices.
-* **Averaging over both orders in the app.** The network sees `(A, B)` differently from `(B, A)`, so the app averages both. A pair should score the same whichever program is called A.
-* **Evaluation on IR Plag.** It is a different dataset, so its score estimates how the model behaves on data unlike the training set.
-* **Same data, same seed.** `SEED` fixes the run, so the same configuration gives the same results.
-
-## 7. Known limits
-
-* The 12 x 12 matrix discards names, nesting and statement order, so hard plagiarism levels (`L5`, `L6`) are close to a coin flip.
-* The model flags many non-plagiarized pairs in IR Plag. These programs solve the same problem, so their structure is similar.
-* The validation set is small (168 pairs, 47 plagiarized), so validation metrics move a lot between runs and seeds.
-* Only Java is supported.
+* The 12 x 12 first order AST transition matrix discards identifiers, literal values, nesting depth, and long range control flow.
+* In `pairwise_plagiarism`, hard refactoring levels (`L5`, `L6`) approach chance and non plagiarized IR Plag pairs solving the same problem can trigger false positives.
+* In `ai_plagiarism`, the model was trained on single Java methods and degrades on short snippets or multi method classes; outputs are a statistical triage signal rather than proof of authorship.
+* Only Java is calibrated in the shipped artifacts.

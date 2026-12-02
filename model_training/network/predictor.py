@@ -98,7 +98,7 @@ def predict(
     checkpoint_path: str | Path,
     device: str = "auto",
     threshold: float | None = None,
-    symmetric: bool = True,
+    symmetric: bool | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Load checkpoint and return `(probabilities, binary_labels)` in one call."""
     return Predictor(checkpoint_path, device, threshold).predict(X, symmetric=symmetric)

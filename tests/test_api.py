@@ -518,9 +518,15 @@ def test_ai_plagiarism_rejects_non_method_and_short_inputs_422(
             "/predict/ai_plagiarism",
             json={"code": "Runnable r = () -> {};", "language": "java"},
         )
-        short_input = client.post(
+        imports_only = client.post(
             "/predict/ai_plagiarism",
-            json={"code": "// only a comment", "language": "java"},
+            json={
+                "code": (
+                    "import a.b.c;\nimport d.e.f;\nimport g.h.i;\n"
+                    "import j.k.l;\nimport m.n.o;"
+                ),
+                "language": "java",
+            },
         )
         bare_ctor = client.post(
             "/predict/ai_plagiarism",
@@ -537,8 +543,8 @@ def test_ai_plagiarism_rejects_non_method_and_short_inputs_422(
     assert "No method found" in no_method.json()["detail"]
     assert lambda_only.status_code == 422
     assert "No method found" in lambda_only.json()["detail"]
-    assert short_input.status_code == 422
-    assert "Insufficient valid AST states" in short_input.json()["detail"]
+    assert imports_only.status_code == 422
+    assert "No method found" in imports_only.json()["detail"]
     assert bare_ctor.status_code == 200
     assert bare_ctor.json()["parse_warnings"] is False
     assert bare_ctor.json()["input_note"] is None

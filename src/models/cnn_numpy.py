@@ -1,16 +1,19 @@
-"""NumPy forward pass for the trained pairwise plagiarism CNN.
+"""NumPy forward pass for the trained AST Markov CNN classifiers.
 
-The network is trained with PyTorch in `model_training/` and exported to
-`models/cnn_weights.npz` by `model_training/export_numpy.py`. Architecture in
-eval mode (dropout disabled):
+Networks are trained with PyTorch in `model_training/` and exported to
+`models/<task>/cnn_weights.npz` by `model_training/export_numpy.py`.
+Architecture in eval mode (dropout disabled):
 
-    (3, K, K) -> Conv3x3(pad 1)+ReLU -> MaxPool2 -> Conv3x3(pad 1)+ReLU
+    (C, K, K) -> Conv3x3(pad 1)+ReLU -> MaxPool2 -> Conv3x3(pad 1)+ReLU
               -> AdaptiveAvgPool(pool_size) -> flatten -> Linear+ReLU
-              -> Linear -> sigmoid = P(plagiarism)
+              -> Linear -> sigmoid = P(positive class)
 
-Input channels are `[P_A, P_B, P_A - P_B]` using unsmoothed transition
-matrices. Because the underlying network is asymmetric in `(A, B)`,
-`predict_pairs` averages `P(A, B)` and `P(B, A)`.
+Supported channel layouts:
+- `C = 3` (`models/pairwise_plagiarism/cnn_weights.npz`): `[P_A, P_B, P_A - P_B]`
+  from unsmoothed transition matrices. Because the 3 channel network is
+  asymmetric in `(A, B)`, `predict_pairs` averages `P(A, B)` and `P(B, A)`.
+- `C = 1` (`models/ai_plagiarism/cnn_weights.npz`): `[P]` from a single
+  unsmoothed transition matrix scored via `predict_matrices` or `predict_one`.
 """
 
 from __future__ import annotations

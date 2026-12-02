@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 from streamlit.testing.v1 import AppTest
 
 APP_PATH = Path(__file__).resolve().parents[1] / "ui" / "app.py"
@@ -185,3 +186,13 @@ def test_ai_plagiarism_transient_error_retries_on_next_rerun() -> None:
         at.run()
         assert mock_post.call_count == 2
         assert at.session_state["ai_last_result"] is not None
+
+
+def test_ai_plagiarism_disconnected_backend_shows_waiting_caption() -> None:
+    """When backend health fails to connect, AI mode distinguishes waiting from unloaded model."""
+    with patch("httpx.get", side_effect=httpx.ConnectError("Connection refused")):
+        at = AppTest.from_file(APP_PATH, default_timeout=10).run()
+        at.sidebar.selectbox(key="detection_mode_selector").select("AI Plagiarism").run()
+        captions = [cap.value for cap in at.caption]
+        assert any("Waiting for backend API connection" in cap for cap in captions)
+        assert not any("No AI plagiarism model is loaded yet." in cap for cap in captions)

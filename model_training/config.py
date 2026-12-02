@@ -42,13 +42,12 @@ POOL_SIZE = 4
 
 THRESHOLD = 0.5
 LOW_FPR_TARGET = 0.05
-PREDICT_INPUT_PATH = TEST_PATH
 PREDICT_MAX_SHOW = 10
 
 
 @dataclass(frozen=True)
 class TaskProfile:
-    """Task scoped paths and training hyperparameters for a CNN task."""
+    """Task scoped paths, manifest metadata, and training hyperparameters for a CNN task."""
 
     task: str
     in_channels: int
@@ -70,12 +69,20 @@ class TaskProfile:
     pos_weight: str | float | None
     threshold_override: float | None
     threshold_metric: str
+    min_low_fpr_threshold: float
+    default_model: str | None
+    tfidf_artifact: str | None
+    metadata_metrics_key: str
+    class_names: tuple[str, str]
+    supported_languages: tuple[str, ...] = ("java",)
     low_fpr_target: float = LOW_FPR_TARGET
     ir_plag_sequences_path: str | None = None
     ir_plag_path: str | None = None
+    ir_plag_metrics_path: str | None = None
     exclude_train_sources: tuple[str, ...] = ()
     dataset_name: str = ""
     unit: str | None = None
+    include_training_metadata: bool = False
 
     @property
     def train_path(self) -> str:
@@ -101,6 +108,10 @@ class TaskProfile:
     def baseline_metrics_path(self) -> str:
         return str(self.results_dir / "baseline_metrics.json")
 
+    @property
+    def class_names_map(self) -> dict[int, str]:
+        return {0: self.class_names[0], 1: self.class_names[1]}
+
 
 TASK_PROFILES: dict[str, TaskProfile] = {
     TASK_PAIRWISE_PLAGIARISM: TaskProfile(
@@ -124,8 +135,14 @@ TASK_PROFILES: dict[str, TaskProfile] = {
         pos_weight=None,
         threshold_override=THRESHOLD,
         threshold_metric="f1",
+        min_low_fpr_threshold=THRESHOLD,
+        default_model=None,
+        tfidf_artifact="tfidf_baseline.joblib",
+        metadata_metrics_key="cnn_metrics",
+        class_names=("clean", "plagiarized"),
         ir_plag_sequences_path=IR_PLAG_SEQUENCES_PATH,
         ir_plag_path=IR_PLAG_PATH,
+        ir_plag_metrics_path=IR_PLAG_METRICS_PATH,
         dataset_name="ConPlag v2 (Java)",
     ),
     TASK_AI_PLAGIARISM: TaskProfile(
@@ -149,8 +166,14 @@ TASK_PROFILES: dict[str, TaskProfile] = {
         pos_weight="auto",
         threshold_override=None,
         threshold_metric="balanced_accuracy",
+        min_low_fpr_threshold=0.01,
+        default_model="cnn",
+        tfidf_artifact=None,
+        metadata_metrics_key="metrics",
+        class_names=("human", "ai"),
         dataset_name="OSS-forge/HumanVsAICode (Java), CC-BY-SA-4.0",
         unit="single_function",
+        include_training_metadata=True,
     ),
 }
 

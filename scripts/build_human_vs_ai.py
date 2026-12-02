@@ -28,7 +28,7 @@ import json
 from pathlib import Path
 import numpy as np
 
-from src.preprocessing.filters import declares_top_level_type, has_empty_body
+from src.preprocessing.filters import inspect_java_single_unit
 from src.preprocessing.parser import parse_to_state_sequence
 from src.vocabulary import DEFAULT_AST_STATES, NUM_STATES
 
@@ -66,12 +66,14 @@ def program_states(code: str, min_states: int) -> tuple[np.ndarray | None, str]:
     """Parse one function into AST states; return (states, "") or (None, reason it was dropped)."""
     if not code or not code.strip():
         return None, "empty"
-    if declares_top_level_type(code):
+    inspection = inspect_java_single_unit(code)
+    if inspection.declares_top_level_type:
         return None, "declares_a_class"
-    if has_empty_body(code):
+    if inspection.has_empty_body:
         return None, "empty_body"
     # Raw rows are bare methods, so wrap them in a class to give tree-sitter a valid compilation unit.
-    states = parse_to_state_sequence("class W {\n" + code + "\n}", language="java", strip_boilerplate=False).states
+    source = f"class W {{\n{code}\n}}" if inspection.should_wrap_in_class else code
+    states = parse_to_state_sequence(source, language="java", strip_boilerplate=False).states
     if len(states) < min_states:
         return None, "too_few_states"
     return states.astype(np.int8), ""

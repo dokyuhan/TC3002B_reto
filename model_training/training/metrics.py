@@ -36,9 +36,13 @@ def compute_metrics(
     has_both = y_true.min() != y_true.max()
     return {
         "threshold": float(threshold),
-        "n_samples": int(len(y_true)),
+        "n_samples": len(y_true),
         "accuracy": float(accuracy_score(y_true, y_pred)),
-        "balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)) if has_both else float(accuracy_score(y_true, y_pred)),
+        "balanced_accuracy": (
+            float(balanced_accuracy_score(y_true, y_pred))
+            if has_both
+            else float(accuracy_score(y_true, y_pred))
+        ),
         "precision": float(precision_score(y_true, y_pred, zero_division=0)),
         "recall": float(recall_score(y_true, y_pred, zero_division=0)),
         "f1": float(f1_score(y_true, y_pred, zero_division=0)),
@@ -57,7 +61,7 @@ def select_threshold(
     metric: str = "f1",
 ) -> float:
     """Return the threshold maximizing `f1` or `balanced_accuracy` (ties broken toward 0.5)."""
-    grid = np.linspace(0.05, 0.95, 91) if grid is None else np.asarray(grid)
+    grid = np.round(np.linspace(0.05, 0.95, 91), 4) if grid is None else np.asarray(grid)
     y_true = np.asarray(y_true).astype(int)
     probs = np.asarray(probs, dtype=float)
     if metric == "balanced_accuracy":
@@ -69,7 +73,9 @@ def select_threshold(
             [f1_score(y_true, (probs >= t).astype(int), zero_division=0) for t in grid]
         )
     else:
-        raise ValueError(f"Unsupported threshold metric '{metric}'. Expected 'f1' or 'balanced_accuracy'.")
+        raise ValueError(
+            f"Unsupported threshold metric '{metric}'. Expected 'f1' or 'balanced_accuracy'."
+        )
     best = np.flatnonzero(scores >= scores.max() - 1e-12)
     return float(grid[best[np.argmin(np.abs(grid[best] - 0.5))]])
 
@@ -81,11 +87,13 @@ def threshold_for_fpr(
     min_threshold: float = 0.01,
 ) -> float:
     """Return the lowest threshold >= `min_threshold` achieving `false_positive_rate <= target_fpr`."""
-    y_true = np.asarray(y_true).astype(int)
-    probs = np.asarray(probs, dtype=float)
+    y_arr = np.asarray(y_true).astype(int)
+    neg_probs = np.asarray(probs, dtype=float)[y_arr == 0]
+    if neg_probs.size == 0:
+        return float(round(min_threshold, 2))
     for t in np.arange(min_threshold, 1.0, 0.01):
         threshold = float(round(t, 2))
-        if compute_metrics(y_true, probs, threshold)["false_positive_rate"] <= target_fpr:
+        if float((neg_probs >= threshold).mean()) <= target_fpr:
             return threshold
     return 0.99
 
@@ -95,19 +103,25 @@ def per_source(
     y_true: np.ndarray,
     probs: np.ndarray,
     threshold: float = 0.5,
+    class_names: dict[int, str] | None = None,
 ) -> dict[str, dict[str, object]]:
-    """Compute per generator / human accuracy breakdown."""
-    sources = np.asarray(sources)
-    y_true = np.asarray(y_true).astype(int)
+    """Compute per generator / author accuracy breakdown."""
+    sources_arr = np.asarray(sources)
+    y_arr = np.asarray(y_true).astype(int)
     y_pred = (np.asarray(probs, dtype=float) >= threshold).astype(int)
+    names = {0: "human", 1: "ai"} if class_names is None else class_names
     out: dict[str, dict[str, object]] = {}
-    for src in sorted({str(s) for s in sources.tolist()}):
-        mask = sources == src
-        label = "ai" if int(y_true[mask][0]) == 1 else "human"
+    for src in sorted({str(s) for s in sources_arr.tolist()}):
+        mask = sources_arr == src
+        unique_labels = set(y_arr[mask].tolist())
+        if len(unique_labels) == 1:
+            label = names[next(iter(unique_labels))]
+        else:
+            label = "mixed"
         out[src] = {
             "n": int(mask.sum()),
             "label": label,
-            "correct": float((y_pred[mask] == y_true[mask]).mean()),
+            "correct": float((y_pred[mask] == y_arr[mask]).mean()),
         }
     return out
 

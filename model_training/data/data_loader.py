@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-import torch
-from torch.utils.data import DataLoader
 
-from model_training.data.dataset import PlagiarismDataset
 from model_training.data.features import validate_features
+
+if TYPE_CHECKING:
+    from torch.utils.data import DataLoader
+
+    from model_training.config import TaskProfile
 
 
 def _load_npz(path: Path) -> dict[str, np.ndarray]:
-    """Read an `.npz` split containing `X`, `y`, and optional `group` / `source`."""
+    """Read an `.npz` split containing `X`, `y`, and optional `group`, `source`, or `levels`."""
     with np.load(path) as f:
         missing = {"X", "y"} - set(f.files)
         if missing:
             raise KeyError(f"{path} is missing required keys {sorted(missing)} (found {f.files})")
         data = {"X": f["X"], "y": f["y"]}
-        for optional_key in ("group", "source"):
+        for optional_key in ("group", "source", "levels"):
             if optional_key in f.files:
                 data[optional_key] = f[optional_key]
     return data
@@ -69,6 +72,23 @@ def exclude_sources(
     return {k: v[mask] for k, v in data.items()}
 
 
+def load_task_split(
+    profile: TaskProfile,
+    path: str | Path,
+    *,
+    apply_source_exclusions: bool = False,
+) -> dict[str, np.ndarray]:
+    """Load and validate a split using `profile` channel rules and optional source exclusions."""
+    data = load_split(
+        path,
+        expected_channels=profile.in_channels,
+        n_matrix_channels=profile.n_matrix_channels,
+    )
+    if apply_source_exclusions:
+        return exclude_sources(data, profile.exclude_train_sources)
+    return data
+
+
 def get_data_info(X: np.ndarray) -> dict[str, int]:
     """Extract `in_channels` and `n_states` from tensor shape `(N, C, K, K)`."""
     return {"in_channels": int(X.shape[1]), "n_states": int(X.shape[2])}
@@ -81,6 +101,11 @@ def make_dataloader(
     seed: int | None = None,
 ) -> DataLoader:
     """Create a reproducible PyTorch `DataLoader` from a validated split dictionary."""
+    import torch
+    from torch.utils.data import DataLoader
+
+    from model_training.data.dataset import PlagiarismDataset
+
     generator = None
     if shuffle and seed is not None:
         generator = torch.Generator().manual_seed(seed)
