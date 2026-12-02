@@ -195,16 +195,20 @@ def test_real_ai_plagiarism_bundle_loads_and_scores_single_function() -> None:
     bundle = load_ai_plagiarism_bundle(repo_root_models)
     assert bundle.model_loaded is True
     assert bundle.default_model == "cnn"
+    assert bundle.num_states == 40
     assert "cnn" in bundle.models
+    assert bundle.models["cnn"].supported_languages == ("java", "python")
 
     states = np.array([1, 2, 3, 4, 5, 6, 7, 8], dtype=np.int32)
-    mat = sequence_to_transition_matrix(states, num_states=NUM_STATES, smoothing_alpha=0.01)
-    features = SingleFileFeatures(
-        states=states,
-        norm_code="int f(int x) { return x + 1; }",
-        num_states=NUM_STATES,
-        transition_matrix=mat,
-        perplexity=2.0,
-    )
-    prob = bundle.models["cnn"].scorer.predict_proba(features)
-    assert 0.0 <= prob <= 1.0
+    mat = sequence_to_transition_matrix(states, num_states=bundle.num_states, smoothing_alpha=0.01)
+    for lang in ("java", "python"):
+        features = SingleFileFeatures(
+            states=states,
+            norm_code="int f(int x) { return x + 1; }",
+            num_states=bundle.num_states,
+            transition_matrix=mat,
+            perplexity=2.0,
+            language=lang,
+        )
+        prob = bundle.models["cnn"].scorer.predict_proba(features)
+        assert 0.0 <= prob <= 1.0

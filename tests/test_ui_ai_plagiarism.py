@@ -56,16 +56,16 @@ def _mock_health() -> dict:
             "ai_plagiarism": {
                 "model_loaded": True,
                 "default_model": "cnn",
-                "model_version": "1.0.0-ai-cnn",
-                "supported_languages": ["java"],
+                "model_version": "2.0.0-ai-cnn",
+                "supported_languages": ["java", "python"],
                 "available_models": [
                     {
                         "id": "cnn",
                         "display_name": "AI Code CNN",
-                        "model_version": "1.0.0-ai-cnn",
-                        "supported_languages": ["java"],
-                        "threshold": 0.5,
-                        "threshold_low_fpr": 0.68,
+                        "model_version": "2.0.0-ai-cnn",
+                        "supported_languages": ["java", "python"],
+                        "threshold": 0.51,
+                        "threshold_low_fpr": 0.74,
                     }
                 ],
             },
@@ -73,20 +73,20 @@ def _mock_health() -> dict:
     }
 
 
-def _mock_ai_result(input_note: str | None = None) -> dict:
+def _mock_ai_result(input_note: str | None = None, size: int = 40) -> dict:
     return {
         "model_used": "cnn",
-        "model_version": "1.0.0-ai-cnn",
+        "model_version": "2.0.0-ai-cnn",
         "ai_probability": 0.6885,
         "predicted_label": 1,
-        "threshold_used": 0.5,
+        "threshold_used": 0.51,
         "operating_mode": "balanced",
         "perplexity": 3.42,
         "ast_tokens": 78,
         "parse_warnings": False,
         "input_note": input_note,
-        "state_names": [f"S{i}" for i in range(12)],
-        "transition_matrix": [[0.0] * 12 for _ in range(12)],
+        "state_names": [f"S{i}" for i in range(size)],
+        "transition_matrix": [[0.0] * size for _ in range(size)],
     }
 
 
@@ -201,3 +201,21 @@ def test_ai_plagiarism_disconnected_backend_shows_waiting_caption() -> None:
         captions = [cap.value for cap in at.caption]
         assert any("Waiting for backend API connection" in cap for cap in captions)
         assert not any("No AI plagiarism model is loaded yet." in cap for cap in captions)
+
+
+def test_ai_plagiarism_language_switch_to_python_loads_python_samples_and_40x40_heatmap() -> None:
+    """Switching AI Language to python updates demo samples and renders 40x40 heatmap."""
+    with (
+        patch("httpx.get", return_value=_mock_response(_mock_health())),
+        patch("httpx.post", return_value=_mock_response(_mock_ai_result(size=40))) as mock_post,
+    ):
+        at = AppTest.from_file(APP_PATH, default_timeout=10).run()
+        at.sidebar.selectbox(key="detection_mode_selector").select("AI Plagiarism").run()
+        at.sidebar.selectbox(key="ai_source_selector").select("Qwen2.5-Coder 32B").run()
+        assert "List<String> tokens" in at.session_state["ai_plagiarism_code"]
+
+        at.sidebar.selectbox(key="ai_language_selector").select("python").run()
+        assert "def _summarize_peaks" in at.session_state["ai_plagiarism_code"]
+        assert mock_post.call_count == 2
+        assert mock_post.call_args.kwargs["json"]["language"] == "python"
+        assert at.session_state["ai_cached_heatmap_png"] is not None

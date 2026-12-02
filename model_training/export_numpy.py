@@ -77,8 +77,9 @@ def main() -> None:
         choices=[TASK_PAIRWISE_PLAGIARISM, TASK_AI_PLAGIARISM],
         default=TASK_PAIRWISE_PLAGIARISM,
     )
+    parser.add_argument("-l", "--language", choices=["java", "python"], default="java")
     args = parser.parse_args()
-    profile = get_task_profile(args.task)
+    profile = get_task_profile(args.task, language=args.language)
 
     model, ckpt = load_checkpoint(profile.checkpoint_path)
     profile.models_dir.mkdir(parents=True, exist_ok=True)
@@ -172,6 +173,9 @@ def main() -> None:
     }
     if profile.unit:
         meta["unit"] = profile.unit
+    with np.load(profile.train_path, allow_pickle=False) as train_npz:
+        if "state_names" in train_npz.files:
+            meta["state_names"] = [str(n) for n in train_npz["state_names"]]
     if profile.include_training_metadata:
         meta["training"] = {
             "best_epoch": extra.get("best_epoch"),
@@ -181,10 +185,13 @@ def main() -> None:
     meta[profile.metadata_metrics_key] = metrics_block
 
     write_model_metadata(meta_path, meta)
+    manifest_metadata_name = (
+        "cnn_metadata.json" if profile.task == TASK_AI_PLAGIARISM else profile.metadata_name
+    )
     ensure_manifest_entry(
         profile.models_dir,
         model_id="cnn",
-        metadata_filename=profile.metadata_name,
+        metadata_filename=manifest_metadata_name,
         task=profile.task,
         num_states=n_states,
         default_model=profile.default_model,

@@ -49,6 +49,8 @@ def build_single_split(npz: np.lib.npyio.NpzFile, split: str) -> dict[str, np.nd
     }
     if f"{split}_sources" in npz.files:
         out["source"] = npz[f"{split}_sources"]
+    if "state_names" in npz.files:
+        out["state_names"] = npz["state_names"]
     return out
 
 

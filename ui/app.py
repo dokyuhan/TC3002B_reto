@@ -270,15 +270,21 @@ def render_transition_heatmap(
     title: str = "AST Transition Delta Heatmap (|P_A - P_B|)",
     colorbar_label: str = "|P_A - P_B|",
 ) -> plt.Figure:
-    """Render a 12x12 AST transition heatmap (delta |P_A - P_B| or single file P)."""
+    """Render an AST transition heatmap (12x12 pairwise delta or 40x40 single file P)."""
     size = len(state_names)
-    fig, ax = plt.subplots(figsize=(6.8, 5.8))
+    is_large = size > 16
+    fig, ax = plt.subplots(figsize=(9.0, 8.0) if is_large else (6.8, 5.8))
     im = ax.imshow(transition_matrix, cmap="YlOrRd", aspect="auto", vmin=0.0)
 
     ax.set_xticks(range(size))
     ax.set_yticks(range(size))
-    ax.set_xticklabels(state_names, rotation=45, ha="right", fontsize=8)
-    ax.set_yticklabels(state_names, fontsize=8)
+    ax.set_xticklabels(
+        state_names,
+        rotation=90 if is_large else 45,
+        ha="center" if is_large else "right",
+        fontsize=7 if is_large else 8,
+    )
+    ax.set_yticklabels(state_names, fontsize=7 if is_large else 8)
     ax.set_xlabel("Next AST Structural State")
     ax.set_ylabel("Current AST Structural State")
     ax.set_title(title)
@@ -288,10 +294,12 @@ def render_transition_heatmap(
         default=0.0,
     )
     threshold = max_val * 0.55 if max_val > 0 else 0.5
+    min_label_val = 0.05 if is_large else 0.01
+    cell_fontsize = 5.5 if is_large else 6.5
 
     for row_idx, row in enumerate(transition_matrix):
         for col_idx, val in enumerate(row):
-            if val >= 0.01:
+            if val >= min_label_val:
                 text_color = "white" if val >= threshold else "black"
                 ax.text(
                     col_idx,
@@ -300,7 +308,7 @@ def render_transition_heatmap(
                     ha="center",
                     va="center",
                     color=text_color,
-                    fontsize=6.5,
+                    fontsize=cell_fontsize,
                 )
 
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
@@ -536,13 +544,15 @@ def _on_code_edit() -> None:
 def _on_ai_source_change() -> None:
     """Sync single file AI code input when the user changes the AI Source selector."""
     selected = st.session_state["ai_source_selector"]
+    language = str(st.session_state.get("ai_language_selector", "java"))
+    samples = AI_DEMO_SAMPLES.get(language, {})
     _bump_inputs_expander(
         "ai_code_inputs_expanded",
         "ai_code_inputs_epoch",
         selected == MANUAL_SOURCE_LABEL,
     )
-    if selected in AI_DEMO_SAMPLES:
-        sample_code = AI_DEMO_SAMPLES[selected]["code"]
+    if selected in samples:
+        sample_code = samples[selected]["code"]
         st.session_state["ai_plagiarism_code"] = sample_code
         st.session_state["ai_baseline_hash"] = _content_hash(sample_code)
     elif selected == UPLOAD_SOURCE_LABEL:
@@ -551,6 +561,21 @@ def _on_ai_source_change() -> None:
         )
     else:
         st.session_state["ai_baseline_hash"] = None
+
+
+def _on_ai_language_change() -> None:
+    """Sync or clear AI code input when the user switches AI language."""
+    language = str(st.session_state.get("ai_language_selector", "java"))
+    selected = st.session_state.get("ai_source_selector", UPLOAD_SOURCE_LABEL)
+    samples = AI_DEMO_SAMPLES.get(language, {})
+    if selected in samples:
+        sample_code = samples[selected]["code"]
+        st.session_state["ai_plagiarism_code"] = sample_code
+        st.session_state["ai_baseline_hash"] = _content_hash(sample_code)
+    else:
+        st.session_state["ai_plagiarism_code"] = ""
+        st.session_state["ai_baseline_hash"] = _content_hash("")
+        st.session_state["ai_last_upload"] = None
 
 
 def _on_ai_code_edit() -> None:
@@ -651,9 +676,10 @@ def _handle_uploaded_file(
     code_key: str,
     baseline_hash_key: str,
     last_upload_key: str,
+    file_types: list[str] | None = None,
 ) -> None:
-    """Render a Java file uploader and update session state when a new file arrives."""
-    uploaded = st.file_uploader(label, type=["java"], key=uploader_key)
+    """Render a file uploader and update session state when a new file arrives."""
+    uploaded = st.file_uploader(label, type=file_types or ["java"], key=uploader_key)
     if uploaded is None:
         return
     upload_token = f"{uploaded.name}:{uploaded.size}"
@@ -673,6 +699,7 @@ def _render_model_and_language_controls(
     disabled_model_label: str,
     fallback_languages: list[str] | None = None,
     require_model_loaded: bool = False,
+    on_language_change: Any = None,
 ) -> tuple[str | None, str, bool]:
     """Render Model and Language selectboxes for a task; return (model_id, language, ready)."""
     model_by_id, model_labels, model_ids = _extract_model_inventory(task_health)
@@ -729,6 +756,7 @@ def _render_model_and_language_controls(
         options=language_options,
         index=0,
         key=language_key,
+        on_change=on_language_change,
         format_func=_format_language_label,
         help="Calibrated languages for the selected model.",
         filter_mode=None,
@@ -807,23 +835,30 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                     "Waiting for API" if not is_green else "No model loaded"
                 ),
                 require_model_loaded=True,
+                on_language_change=_on_ai_language_change,
             )
             if ai_ready:
+                ai_samples = AI_DEMO_SAMPLES.get(language, {})
+                source_options = [UPLOAD_SOURCE_LABEL, MANUAL_SOURCE_LABEL, *ai_samples.keys()]
+                if st.session_state.get("ai_source_selector") not in source_options:
+                    st.session_state["ai_source_selector"] = UPLOAD_SOURCE_LABEL
                 selected_ai_source = st.selectbox(
                     "Source",
-                    options=[UPLOAD_SOURCE_LABEL, MANUAL_SOURCE_LABEL, *AI_DEMO_SAMPLES.keys()],
+                    options=source_options,
                     key="ai_source_selector",
                     on_change=_on_ai_source_change,
                     filter_mode=None,
                     persist_state="session",
                 )
                 if selected_ai_source == UPLOAD_SOURCE_LABEL:
+                    upload_ext = "py" if language == "python" else "java"
                     _handle_uploaded_file(
-                        "Upload Code (.java)",
+                        f"Upload Code (.{upload_ext})",
                         "ai_uploader",
                         "ai_plagiarism_code",
                         "ai_baseline_hash",
                         "ai_last_upload",
+                        file_types=[upload_ext],
                     )
 
     return detection_mode, language, selected_model_id, is_green, ai_health

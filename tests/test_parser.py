@@ -8,8 +8,8 @@ import pytest
 
 from src.features.extraction import build_diagnostic_tensors, run_pipeline
 from src.preprocessing.normalizer import normalize_source
+from src.preprocessing.parser import ParseResult, parse_to_node_types, parse_to_state_sequence
 from src.vocabulary import NUM_STATES
-from src.preprocessing.parser import ParseResult, parse_to_state_sequence
 
 JAVA_SAMPLE = """\
 package contest.round1;
@@ -196,6 +196,18 @@ def test_partial_syntax_error_recovery():
     assert result.states.dtype == np.int32
     assert int(result.states.min()) >= 0
     assert int(result.states.max()) < NUM_STATES
+
+
+def test_state_names_map_node_types_and_send_unknown_ones_to_other():
+    names = ("method_declaration", "identifier", "OTHER")
+    source = "class W { int f(int a) { return a + 1; } }"
+    node_types = parse_to_node_types(source, language="java", strip_boilerplate=False).types
+    states = parse_to_state_sequence(source, language="java", strip_boilerplate=False, state_names=names).states
+    assert len(states) == len(node_types)
+    for node_type, state in zip(node_types, states):
+        expected = names.index(node_type) if node_type in names else names.index("OTHER")
+        assert state == expected
+    assert names.index("method_declaration") in states and names.index("OTHER") in states
 
 
 def test_build_diagnostic_tensors_and_single_split_pipeline(tmp_path: Path):

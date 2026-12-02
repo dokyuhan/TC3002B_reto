@@ -35,6 +35,17 @@ def test_task_profiles_cover_pairwise_and_ai_plagiarism() -> None:
     assert ai.symmetric_eval is False
     assert ai.pos_weight == "auto"
     assert ai.class_names == ("human", "ai")
+    assert ai.conv_channels == (32, 64)
+    assert ai.hidden_dim == 128
+    assert ai.dropout == pytest.approx(0.1)
+    assert ai.weight_decay == pytest.approx(0.0)
+    assert ai.weights_name == "cnn_java_weights.npz"
+
+    ai_py = get_task_profile("ai_plagiarism", language="python")
+    assert ai_py.language == "python"
+    assert ai_py.weights_name == "cnn_python_weights.npz"
+    assert ai_py.metadata_name == "cnn_python_metadata.json"
+    assert ai_py.sequences_path.endswith("human_vs_ai_python_sequences.npz")
 
     with pytest.raises(ValueError, match="Unsupported task"):
         get_task_profile("unknown_task")

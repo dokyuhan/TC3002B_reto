@@ -1,11 +1,12 @@
-"""Tree-sitter 0.26+ AST parsing and 12-state sequence extraction."""
+"""Tree-sitter AST parsing: syntax-node types and state sequences."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 import numpy as np
-from tree_sitter import Language, Parser
+from tree_sitter import Language, Node, Parser
 import tree_sitter_cpp
 import tree_sitter_java
 import tree_sitter_python
@@ -272,7 +273,7 @@ NODE_TYPE_TO_STATE: dict[str, str] = {
     "comma_expression": "OP",
 }
 
-_OTHER_STATE_ID: int = STATE_TO_ID["OTHER"]
+OTHER_STATE = "OTHER"
 
 
 @dataclass(frozen=True)
@@ -284,6 +285,15 @@ class ParseResult:
     error_count: int
     token_count: int
     other_ratio: float
+
+
+@dataclass(frozen=True)
+class NodeTypes:
+    """The syntax-node types of a program in tree order, before they become state ids."""
+
+    types: list[str]
+    has_error: bool
+    error_count: int
 
 
 @lru_cache(maxsize=4)
@@ -300,12 +310,28 @@ def _get_parser(language: str) -> Parser:
     )
 
 
-def parse_to_state_sequence(
+def _is_docstring_statement(node: Node) -> bool:
+    """True for a Python expression statement that is just a string (a docstring or a stray string)."""
+    return (
+        node.type == "expression_statement"
+        and node.named_child_count == 1
+        and node.named_children[0].type == "string"
+    )
+
+
+def parse_tree(source_code: str, language: str) -> Node:
+    """Parse source code and return the root syntax node (no boilerplate stripping)."""
+    lang = language.strip().lower()
+    normalized = normalize_source(source_code, language=lang, strip_boilerplate=False)
+    return _get_parser(lang).parse(normalized.encode("utf-8")).root_node
+
+
+def parse_to_node_types(
     source_code: str,
     language: str,
     strip_boilerplate: bool = True,
-) -> ParseResult:
-    """Normalize and parse source code into a 1D int32 AST state ID sequence."""
+) -> NodeTypes:
+    """Walk the AST and list the type of every node that counts (no comments, docstrings or wrappers)."""
     lang = language.strip().lower()
     if lang not in SUPPORTED_LANGUAGES:
         raise ValueError(
@@ -313,11 +339,9 @@ def parse_to_state_sequence(
         )
 
     normalized = normalize_source(source_code, language=lang, strip_boilerplate=strip_boilerplate)
-    parser = _get_parser(lang)
-    tree = parser.parse(normalized.encode("utf-8"))
-    root = tree.root_node
+    root = _get_parser(lang).parse(normalized.encode("utf-8")).root_node
 
-    state_ids: list[int] = []
+    types: list[str] = []
     error_count = 0
 
     stack = [root]
@@ -337,22 +361,51 @@ def parse_to_state_sequence(
         if node_type in COMMENT_NODES:
             continue
 
+        if lang == "python" and _is_docstring_statement(node):
+            continue
+
         if node_type not in SKIP_WRAPPER_NODES:
-            state_name = NODE_TYPE_TO_STATE.get(node_type, "OTHER")
-            state_ids.append(STATE_TO_ID[state_name])
+            types.append(node_type)
 
         if node.children:
             stack.extend(reversed(node.children))
 
-    states = np.asarray(state_ids, dtype=np.int32)
+    return NodeTypes(types=types, has_error=bool(root.has_error or error_count > 0), error_count=error_count)
+
+
+def node_types_to_states(node_types: Sequence[str], state_names: Sequence[str] | None = None) -> np.ndarray:
+    """Map node types to state ids.
+
+    With `state_names` (a model's own list, whose last entry is "OTHER"), each node type is the state with
+    that name and any type not in the list becomes OTHER. Without it, the 12 hand-made groups of
+    NODE_TYPE_TO_STATE are used.
+    """
+    if state_names is None:
+        ids = [STATE_TO_ID[NODE_TYPE_TO_STATE.get(t, OTHER_STATE)] for t in node_types]
+    else:
+        lookup = {name: i for i, name in enumerate(state_names)}
+        other_id = lookup[OTHER_STATE]
+        ids = [lookup.get(t, other_id) for t in node_types]
+    return np.asarray(ids, dtype=np.int32)
+
+
+def parse_to_state_sequence(
+    source_code: str,
+    language: str,
+    strip_boilerplate: bool = True,
+    state_names: Sequence[str] | None = None,
+) -> ParseResult:
+    """Normalize and parse source code into a 1D int32 AST state ID sequence."""
+    parsed = parse_to_node_types(source_code, language, strip_boilerplate)
+    states = node_types_to_states(parsed.types, state_names)
+    other_id = (list(state_names).index(OTHER_STATE) if state_names is not None else STATE_TO_ID[OTHER_STATE])
     token_count = int(states.size)
-    other_ratio = float(np.mean(states == _OTHER_STATE_ID)) if token_count > 0 else 0.0
-    has_error = bool(root.has_error or error_count > 0)
+    other_ratio = float(np.mean(states == other_id)) if token_count > 0 else 0.0
 
     return ParseResult(
         states=states,
-        has_error=has_error,
-        error_count=error_count,
+        has_error=parsed.has_error,
+        error_count=parsed.error_count,
         token_count=token_count,
         other_ratio=other_ratio,
     )

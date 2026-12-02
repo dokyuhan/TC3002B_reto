@@ -2,7 +2,7 @@
   "task": "ai_plagiarism",
   "schema_version": 2,
   "default_model": "cnn",
-  "num_states": 12,
+  "num_states": 40,
   "diagnostic_smoothing_alpha": 0.01,
   "models": {
     "cnn": "cnn_metadata.json"

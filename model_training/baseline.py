@@ -40,8 +40,9 @@ def main() -> None:
         choices=[TASK_PAIRWISE_PLAGIARISM, TASK_AI_PLAGIARISM],
         default=TASK_PAIRWISE_PLAGIARISM,
     )
+    parser.add_argument("-l", "--language", choices=["java", "python"], default="java")
     args = parser.parse_args()
-    profile = get_task_profile(args.task)
+    profile = get_task_profile(args.task, language=args.language)
 
     train = load_task_split(profile, profile.train_path, apply_source_exclusions=True)
     val = load_task_split(profile, profile.val_path, apply_source_exclusions=True)

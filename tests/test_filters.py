@@ -6,6 +6,8 @@ from src.preprocessing.filters import (
     declares_top_level_type,
     has_empty_body,
     inspect_java_single_unit,
+    inspect_python_single_unit,
+    is_single_function,
 )
 
 
@@ -95,3 +97,33 @@ def test_inspect_java_single_unit_extracts_single_callable_source_and_counts_mul
     local_insp = inspect_java_single_unit(with_local_class)
     assert local_insp.callable_count == 2
     assert local_insp.single_callable_source is None
+
+
+def test_inspect_python_single_unit_and_stub_checks() -> None:
+    bare = "def add(a, b):\n    '''sum'''\n    return a + b\n"
+    insp = inspect_python_single_unit(bare)
+    assert insp.is_single_top_level_function is True
+    assert insp.has_empty_body is False
+    assert insp.callable_count == 1
+    assert insp.single_callable_source is not None
+    assert is_single_function(bare, "python") is True
+
+    decorated = "@staticmethod\ndef greet():\n    return 'hi'\n"
+    dec_insp = inspect_python_single_unit(decorated)
+    assert dec_insp.is_single_top_level_function is True
+    assert dec_insp.callable_count == 1
+    assert dec_insp.single_callable_source is not None
+    assert dec_insp.single_callable_source.startswith("@staticmethod")
+
+    with_import = "import math\ndef f(x):\n    return math.sqrt(x)\n"
+    assert is_single_function(with_import, "python") is False
+    assert inspect_python_single_unit(with_import).callable_count == 1
+
+    multi = "def a():\n    return 1\ndef b():\n    return 2\n"
+    assert inspect_python_single_unit(multi).callable_count == 2
+    assert inspect_python_single_unit(multi).single_callable_source is None
+
+    assert has_empty_body("def f():\n    '''doc'''\n    pass\n", "python") is True
+    assert has_empty_body("def f():\n    ...\n", "python") is True
+    assert has_empty_body("def f():\n    raise NotImplementedError()\n", "python") is True
+    assert has_empty_body("def f():\n    return 42\n", "python") is False

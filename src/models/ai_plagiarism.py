@@ -30,6 +30,7 @@ class SingleFileFeatures:
     num_states: int
     transition_matrix: np.ndarray
     perplexity: float
+    language: str = "java"
     diagnostic_smoothing_alpha: float = DIAGNOSTIC_SMOOTHING_ALPHA
 
 
@@ -48,13 +49,14 @@ class LoadedAiPlagiarismModel(LoadedModelBase):
 
 
 class CnnAiPlagiarismScorer:
-    """Adapter exposing a 1 channel `NumpyCnnClassifier` through `AiPlagiarismScorer`."""
+    """Adapter exposing 1 channel `NumpyCnnClassifier` weights through `AiPlagiarismScorer`."""
 
     def __init__(
         self,
         classifier: NumpyCnnClassifier,
         num_states: int,
         smoothing_alpha: float = 0.0,
+        language_classifiers: dict[str, NumpyCnnClassifier] | None = None,
     ) -> None:
         self.smoothing_alpha = validate_cnn_scorer_args(
             classifier,
@@ -65,6 +67,17 @@ class CnnAiPlagiarismScorer:
         )
         self.classifier = classifier
         self.num_states = int(num_states)
+        self.language_classifiers: dict[str, NumpyCnnClassifier] = {}
+        if language_classifiers:
+            for lang, lang_clf in language_classifiers.items():
+                validate_cnn_scorer_args(
+                    lang_clf,
+                    expected_in_channels=1,
+                    num_states=num_states,
+                    smoothing_alpha=self.smoothing_alpha,
+                    task_label=f"AI plagiarism CNN ({lang})",
+                )
+                self.language_classifiers[lang.strip().lower()] = lang_clf
 
     def predict_proba(self, features: SingleFileFeatures) -> float:
         """Score a single code unit using its configured Markov transition matrix."""
@@ -76,7 +89,8 @@ class CnnAiPlagiarismScorer:
                 num_states=self.num_states,
                 smoothing_alpha=self.smoothing_alpha,
             )
-        return float(self.classifier.predict_one(matrix))
+        clf = self.language_classifiers.get(features.language.strip().lower(), self.classifier)
+        return float(clf.predict_one(matrix))
 
 
 AiPlagiarismScorerLoader = Callable[[Path, ModelSpec], AiPlagiarismScorer]
@@ -90,10 +104,24 @@ def register_ai_plagiarism_loader(kind: str, loader: AiPlagiarismScorerLoader) -
 
 def _load_cnn_ai_plagiarism_scorer(artifact_path: Path, spec: ModelSpec) -> AiPlagiarismScorer:
     classifier = NumpyCnnClassifier.load(artifact_path, expected_in_channels=1)
+    language_classifiers: dict[str, NumpyCnnClassifier] | None = None
+    if spec.language_specs:
+        language_classifiers = {}
+        for lang, lang_spec in spec.language_specs.items():
+            lang_artifact = artifact_path.parent / lang_spec.artifact
+            if not lang_artifact.is_file():
+                raise FileNotFoundError(
+                    f"Missing artifact {lang_artifact} for model '{spec.model_id}' ({lang})"
+                )
+            language_classifiers[lang] = NumpyCnnClassifier.load(
+                lang_artifact,
+                expected_in_channels=1,
+            )
     return CnnAiPlagiarismScorer(
         classifier=classifier,
         num_states=spec.num_states,
         smoothing_alpha=spec.smoothing_alpha,
+        language_classifiers=language_classifiers,
     )
 
 
