@@ -35,8 +35,8 @@ from pathlib import Path
 import numpy as np
 
 from src.preprocessing.filters import has_empty_body, is_single_function
-from src.preprocessing.parser import OTHER_STATE, node_types_to_states, parse_to_node_types
-from src.vocabulary import FUNCTION_NODE_TYPES, MODEL_NUM_STATES
+from src.preprocessing.parser import node_types_to_states, parse_to_node_types
+from src.vocabulary import FUNCTION_NODE_TYPES, MODEL_NUM_STATES, OTHER_STATE
 
 LANGUAGES = ("java", "python")
 # column name -> (label, source name). The raw file calls DeepSeek's column `dsc_code`.
@@ -77,7 +77,7 @@ def program_node_types(code: str, language: str, min_states: int) -> tuple[list[
         return None, "empty_body"
     # Java rows are bare methods, so wrap them in a class to give tree-sitter a valid compilation unit.
     source = "class W {\n" + code + "\n}" if language == "java" else code
-    types = parse_to_node_types(source, language=language, strip_boilerplate=False).types
+    types = parse_to_node_types(source, language=language).types
     if len(types) < min_states:
         return None, "too_few_states"
     return types, ""

@@ -1,34 +1,26 @@
 flowchart TD
-    subgraph SharedFoundation["Shared Foundation"]
-        A1["Source Code Input"] --> B1["Boilerplate And Whitespace Normalizer"]
-        B1 --> C1["Tree Sitter AST Parser"]
-        C1 --> D1["12 State Sequence Mapper"]
+    subgraph Training["Offline training (model_training/)"]
+        R1["HumanVsAICode Raw Functions Per Language"] --> R2["Sampling, Shortcut Filters And Block Split"]
+        R2 --> R3["Markov Matrices And Class Weighted PyTorch Training"]
+        R3 --> R4["Exported Numpy Weights And Thresholds"]
     end
 
-    subgraph PairwisePlagiarism["Task: pairwise_plagiarism (2 Files)"]
-        D1 --> P1["Smoothed Markov Tensor (alpha 0.01, abs diff)"]
-        D1 --> P2["Unsmoothed Markov Tensor (alpha 0.0, signed diff)"]
-        B1 --> P3["Character N Gram TF IDF Baseline"]
-        P1 --> PM1["Calibrated Pairwise LightGBM (Default)"]
-        P2 --> PM2["NumPy Pairwise CNN (Selectable)"]
-        P3 --> PM3["TF IDF Cosine Baseline"]
-        PM1 --> PR["models/pairwise_plagiarism/manifest.json"]
-        PM2 --> PR
-        PM3 --> PR
+    subgraph Ingestion
+        A1["One Java Or Python Function"] --> B1["Class Wrapper And Tree Sitter AST Parser"]
+        B1 --> D1["Node Type State Mapper (40 States Per Language)"]
     end
 
-    subgraph AiPlagiarism["Task: ai_plagiarism (1 Function, Java & Python)"]
-        A1 --> AF1["Single Function AST Filter (Java class W wrap / Python dedent)"]
-        AF1 --> C1
-        C1 --> D2["Per Language 40 State Node Type Mapper"]
-        D2 --> AI1["Unsmoothed 40x40 Markov Matrix (alpha 0.0)"]
-        AI1 --> AIM1["Per Language NumPy AI Code CNN (Default)"]
-        AIM1 --> AIR["models/ai_plagiarism/manifest.json"]
+    subgraph FeaturePipeline["Feature Extraction"]
+        D1 --> E1["1st Order Markov Transition Matrix 40x40"]
+    end
+
+    subgraph ModelingEngine["Modeling"]
+        E1 --> G1["Per Language CNN Forward Pass In Numpy"]
+        R4 --> G1
+        G1 --> G2["AI Probability And Sensitivity Threshold"]
     end
 
     subgraph ServiceLayer["Presentation"]
-        PR --> H1["FastAPI: POST /predict/pairwise_plagiarism (+ /predict)"]
-        AIR --> H2["FastAPI: POST /predict/ai_plagiarism"]
-        H1 --> I1["Streamlit UI: Pairwise Plagiarism Mode"]
-        H2 --> I2["Streamlit UI: AI Plagiarism Mode"]
+        G2 --> H1["FastAPI Inference Service"]
+        H1 --> I1["Streamlit Interactive Dashboard"]
     end

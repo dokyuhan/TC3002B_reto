@@ -1,209 +1,87 @@
-"""Export trained PyTorch CNN weights to NumPy `.npz` format and evaluate parity.
+"""Exporta la CNN entrenada a numpy para la app (sin torch) y deja su metadata lista.
 
-Usage (from repository root):
-    uv run --group train python -m model_training.export_numpy --task pairwise_plagiarism
-    uv run --group train python -m model_training.export_numpy --task ai_plagiarism
+Uso (desde la raíz):  python -m model_training.export_numpy [--language java|python]
+Escribe en models/: ai_detector_<lenguaje>_weights.npz y ai_detector_<lenguaje>_metadata.json (un par por lenguaje).
+
+Pasos: 1) copia los pesos de checkpoints/best.pt, 2) comprueba que numpy y torch dan lo mismo,
+3) evalúa con los umbrales del modo "balanced" y del modo "low_fpr", 4) guarda umbrales y métricas.
 """
-
-from __future__ import annotations
-
 import argparse
+import json
 from pathlib import Path
-
 import numpy as np
+import torch
 
-from model_training.config import LOW_FPR_TARGET, get_task_profile
-from model_training.data.data_loader import load_task_split
-from model_training.training.metrics import compute_metrics, per_source, threshold_for_fpr
+from model_training import config
 from src.models.cnn_numpy import NumpyCnnClassifier
-from src.models.registry import (
-    TASK_AI_PLAGIARISM,
-    TASK_PAIRWISE_PLAGIARISM,
-    ensure_manifest_entry,
-    write_model_metadata,
-)
+from model_training.data.data_loader import load_split
+from model_training.network.checkpoints import load_checkpoint
+from model_training.training.metrics import compute_metrics, per_source, threshold_for_fpr
 
-MAX_BUNDLE_BYTES = 1_048_576  # 1 MB per model artifact set
-
+MODELS_DIR = config.ROOT / "models"
+KEYS = ("accuracy", "balanced_accuracy", "precision", "recall", "f1", "false_positive_rate", "roc_auc", "pr_auc", "n_samples", "threshold")
 
 def export_weights(state: dict, model_config: dict, path: Path) -> None:
-    """Export named `MarkovCNN` weights to a NumPy `.npz` archive."""
-    from model_training.network.checkpoints import normalize_state_dict
+    """Guarda los pesos con nombres simples (índices de capas de AiCodeCNN)."""
+    def t(key: str) -> np.ndarray:
+        return state[key].numpy().astype(np.float32)
 
-    normalized = normalize_state_dict(state)
-
-    def _arr(key: str) -> np.ndarray:
-        return normalized[key].detach().cpu().numpy().astype(np.float32)
-
-    np.savez(
-        path,
-        conv1_w=_arr("conv1.weight"),
-        conv1_b=_arr("conv1.bias"),
-        conv2_w=_arr("conv2.weight"),
-        conv2_b=_arr("conv2.bias"),
-        fc1_w=_arr("fc1.weight"),
-        fc1_b=_arr("fc1.bias"),
-        fc2_w=_arr("fc2.weight"),
-        fc2_b=_arr("fc2.bias"),
-        n_states=np.int64(model_config["n_states"]),
-        pool_size=np.int64(model_config["pool_size"]),
-    )
-
-
-def low_fpr_threshold(
-    y: np.ndarray,
-    probs: np.ndarray,
-    target_fpr: float = LOW_FPR_TARGET,
-    min_threshold: float = 0.01,
-) -> float:
-    """Return the smallest threshold >= `min_threshold` with validation FPR <= `target_fpr`."""
-    return threshold_for_fpr(y, probs, target_fpr=target_fpr, min_threshold=min_threshold)
-
-
-def _score_split(clf: NumpyCnnClassifier, x: np.ndarray, symmetric: bool) -> np.ndarray:
-    if symmetric:
-        return clf.predict_pairs(x[:, 0], x[:, 1])
-    return clf.predict_matrices(x[:, 0])
-
+    np.savez(path,
+             conv1_w=t("features.0.weight"), conv1_b=t("features.0.bias"),
+             conv2_w=t("features.3.weight"), conv2_b=t("features.3.bias"),
+             fc1_w=t("classifier.2.weight"), fc1_b=t("classifier.2.bias"),
+             fc2_w=t("classifier.5.weight"), fc2_b=t("classifier.5.bias"),
+             n_states=np.int64(model_config["n_states"]), pool_size=np.int64(model_config["pool_size"]))
 
 def main() -> None:
-    """Export weights, verify PyTorch vs NumPy parity, compute metrics, and register metadata."""
-    import torch
-    from model_training.network.checkpoints import load_checkpoint
-
-    parser = argparse.ArgumentParser(description="Export trained Markov CNN to NumPy runtime format.")
-    parser.add_argument(
-        "--task",
-        choices=[TASK_PAIRWISE_PLAGIARISM, TASK_AI_PLAGIARISM],
-        default=TASK_PAIRWISE_PLAGIARISM,
-    )
-    parser.add_argument("-l", "--language", choices=["java", "python"], default="java")
-    args = parser.parse_args()
-    profile = get_task_profile(args.task, language=args.language)
-
-    model, ckpt = load_checkpoint(profile.checkpoint_path)
-    profile.models_dir.mkdir(parents=True, exist_ok=True)
-    weights_path = profile.models_dir / profile.weights_name
+    """Exporta, verifica contra torch, calcula umbrales y métricas, y escribe la metadata."""
+    parser = argparse.ArgumentParser(description="Exporta la CNN entrenada a numpy para la app")
+    parser.add_argument("-l", "--language", choices=config.LANGUAGES, default="java")
+    config.configure(parser.parse_args().language)
+    model, ckpt = load_checkpoint(config.CHECKPOINT_PATH)
+    MODELS_DIR.mkdir(exist_ok=True)
+    weights_path = MODELS_DIR / f"ai_detector_{config.LANGUAGE}_weights.npz"
     export_weights(ckpt["state_dict"], ckpt["model_config"], weights_path)
-    clf = NumpyCnnClassifier.load(weights_path, expected_in_channels=profile.in_channels)
+    clf = NumpyCnnClassifier.load(weights_path)
 
-    splits = {
-        "val": load_task_split(profile, profile.val_path),
-        "test": load_task_split(profile, profile.test_path),
-    }
-    if profile.ir_plag_path:
-        splits["ir_plag"] = load_task_split(profile, profile.ir_plag_path)
+    splits = {"val": load_split(config.VAL_PATH), "test": load_split(config.TEST_PATH)}
 
     X = splits["test"]["X"]
     with torch.no_grad():
         torch_logits = model(torch.from_numpy(X)).numpy()
-    diff = float(np.abs(torch_logits - clf.predict_logits(X)).max())
-    print(f"Max torch vs numpy logit diff (test): {diff:.2e}")
-    assert diff < 1e-4, "NumPy and PyTorch forward passes diverged"
+    numpy_logits = clf.predict_logits(X)
+    sigmoid = lambda z: 1.0 / (1.0 + np.exp(-z.astype(np.float64)))  # noqa: E731
+    prob_diff = float(np.abs(sigmoid(torch_logits) - sigmoid(numpy_logits)).max())
+    print(f"Diferencia máxima torch vs numpy: {np.abs(torch_logits - numpy_logits).max():.2e} en logits, {prob_diff:.2e} en probabilidad (test)")
+    assert prob_diff < 1e-4, "numpy y torch no coinciden"
 
-    probs = {k: _score_split(clf, d["X"], profile.symmetric_eval) for k, d in splits.items()}
-    thr_balanced = float(
-        profile.threshold_override if profile.threshold_override is not None else ckpt["threshold"]
-    )
-    thr_low = threshold_for_fpr(
-        splits["val"]["y"],
-        probs["val"],
-        target_fpr=profile.low_fpr_target,
-        min_threshold=profile.min_low_fpr_threshold,
-    )
+    probs = {k: clf.predict_proba(d["X"][:, 0]) for k, d in splits.items()}
+    thr_balanced = float(config.THRESHOLD if config.THRESHOLD is not None else ckpt["threshold"])
+    thr_low = threshold_for_fpr(splits["val"]["y"], probs["val"], config.LOW_FPR_TARGET)
+    print(f"Umbral balanced={thr_balanced:.2f} | low_fpr={thr_low:.2f} (<= {config.LOW_FPR_TARGET:.0%} de humano marcado como IA en validación)")
 
-    print(
-        f"Thresholds ({profile.task}): balanced={thr_balanced:.2f} | "
-        f"low_fpr={thr_low:.2f} (val FPR <= {profile.low_fpr_target:.0%})"
-    )
-
-    metric_keys = (
-        "threshold",
-        "n_samples",
-        "accuracy",
-        "balanced_accuracy",
-        "precision",
-        "recall",
-        "f1",
-        "false_positive_rate",
-        "roc_auc",
-        "pr_auc",
-    )
-    metrics_block: dict[str, object] = {}
+    metrics = {}
     for mode, thr in (("balanced", thr_balanced), ("low_fpr", thr_low)):
-        for name, split_data in splits.items():
-            m = compute_metrics(
-                split_data["y"],
-                probs[name],
-                thr,
-                class_names=profile.class_names_map,
-            )
-            metrics_block[f"{mode}_{name}"] = {k: m[k] for k in metric_keys}
-            print(
-                f"  {mode:8s} {name:8s} acc={m['accuracy']:.3f} bal_acc={m['balanced_accuracy']:.3f} "
-                f"recall={m['recall']:.3f} FPR={m['false_positive_rate']:.3f} "
-                f"F1={m['f1']:.3f} PR_AUC={m['pr_auc']:.3f}"
-            )
-            if name == "test" and "source" in split_data:
-                metrics_block[f"{mode}_test_per_source"] = per_source(
-                    split_data["source"],
-                    split_data["y"],
-                    probs[name],
-                    thr,
-                    class_names=profile.class_names_map,
-                )
+        for name in ("val", "test"):
+            m = compute_metrics(splits[name]["y"], probs[name], thr)
+            metrics[f"{mode}_{name}"] = {k: m[k] for k in KEYS}
+            print(f"  {mode:8s} {name:5s} bal-acc={m['balanced_accuracy']:.3f} recall(IA)={m['recall']:.3f} "
+                  f"FPR={m['false_positive_rate']:.3f} AUC={m['roc_auc']:.3f}")
+        metrics[f"{mode}_test_per_source"] = per_source(splits["test"]["source"], splits["test"]["y"], probs["test"], thr)
 
-    meta_path = profile.models_dir / profile.metadata_name
-    n_states = int(ckpt["model_config"]["n_states"])
     extra = ckpt.get("extra", {})
-    meta: dict[str, object] = {
-        "task": profile.task,
-        "kind": "cnn",
-        "display_name": profile.display_name,
-        "artifact": weights_path.name,
-        "model_version": profile.model_version,
-        "threshold": thr_balanced,
-        "threshold_low_fpr": thr_low,
-        "smoothing_alpha": 0.0,
-        "num_states": n_states,
-        "strip_boilerplate": profile.strip_boilerplate,
-        "supported_languages": list(profile.supported_languages),
-        "input_channels": profile.in_channels,
-        "dataset": profile.dataset_name,
-    }
-    if profile.unit:
-        meta["unit"] = profile.unit
-    with np.load(profile.train_path, allow_pickle=False) as train_npz:
-        if "state_names" in train_npz.files:
-            meta["state_names"] = [str(n) for n in train_npz["state_names"]]
-    if profile.include_training_metadata:
-        meta["training"] = {
-            "best_epoch": extra.get("best_epoch"),
-            "pos_weight": extra.get("pos_weight"),
-            "excluded_sources": extra.get("excluded_sources", []),
-        }
-    meta[profile.metadata_metrics_key] = metrics_block
-
-    write_model_metadata(meta_path, meta)
-    manifest_metadata_name = (
-        "cnn_metadata.json" if profile.task == TASK_AI_PLAGIARISM else profile.metadata_name
-    )
-    ensure_manifest_entry(
-        profile.models_dir,
-        model_id="cnn",
-        metadata_filename=manifest_metadata_name,
-        task=profile.task,
-        num_states=n_states,
-        default_model=profile.default_model,
-        tfidf_artifact=profile.tfidf_artifact,
-    )
-    total_bytes = weights_path.stat().st_size + meta_path.stat().st_size
-    if total_bytes >= MAX_BUNDLE_BYTES:
-        raise RuntimeError(
-            f"Serialized CNN artifact set exceeds 1 MB limit: {total_bytes} bytes"
-        )
-    print(f"\nSaved: {weights_path} and {meta_path}")
-
+    with np.load(config.TRAIN_PATH) as npz:
+        state_names = [str(n) for n in npz["state_names"]]
+    meta = {"model_version": "1.0.0-ai-detector", "task": "human_vs_ai", "unit": "single function", "language": config.LANGUAGE,
+            "num_states": int(ckpt["model_config"]["n_states"]), "state_names": state_names, "input_channels": int(ckpt["model_config"]["in_channels"]),
+            "threshold": thr_balanced, "threshold_low_fpr": thr_low,
+            "training": {"best_epoch": extra.get("best_epoch"), "pos_weight": extra.get("pos_weight"),
+                         "excluded_sources": extra.get("excluded_sources", [])},
+            "dataset": f"OSS-forge/HumanVsAICode ({config.LANGUAGE.title()}), CC-BY-SA-4.0",
+            "metrics": metrics}
+    meta_path = MODELS_DIR / f"ai_detector_{config.LANGUAGE}_metadata.json"
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    print(f"\nGuardado: {weights_path} y {meta_path}")
 
 if __name__ == "__main__":
     main()

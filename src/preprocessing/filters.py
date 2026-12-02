@@ -205,7 +205,8 @@ def is_single_function(code: str, language: str) -> bool:
     """Return True when the input follows the single bare function rule for `language`."""
     lang = language.strip().lower()
     if lang == "java":
-        return not inspect_java_single_unit(code).declares_top_level_type
+        unit = inspect_java_single_unit(code)
+        return not unit.declares_top_level_type and unit.callable_count == 1
     if lang == "python":
         return inspect_python_single_unit(code).is_single_top_level_function
     raise ValueError(f"Unsupported language for single function check: {language!r}")
