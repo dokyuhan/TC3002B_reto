@@ -23,9 +23,9 @@ import streamlit.components.v1 as components
 matplotlib.use("Agg")
 
 try:
-    from ui.samples import DEMO_SAMPLES
+    from ui.samples import AI_DEMO_SAMPLES, DEMO_SAMPLES
 except ImportError:
-    from samples import DEMO_SAMPLES
+    from samples import AI_DEMO_SAMPLES, DEMO_SAMPLES
 
 API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
 HEALTH_TIMEOUT_S = 2.5
@@ -34,6 +34,10 @@ MODE_PAIRWISE_PLAGIARISM = "Pairwise Plagiarism"
 MODE_AI_PLAGIARISM = "AI Plagiarism"
 UPLOAD_SOURCE_LABEL = "Upload Input"
 MANUAL_SOURCE_LABEL = "Manual Input"
+AI_TRIAGE_DISCLAIMER = (
+    "Statistical signal based only on AST structural transitions (comments and formatting are ignored). "
+    "Use for human review triage only, never as standalone proof of authorship."
+)
 
 DIFF2HTML_CSS_URL = (
     "https://cdn.jsdelivr.net/npm/diff2html@3.4.51/bundles/css/diff2html.min.css"
@@ -462,6 +466,26 @@ def _init_session_state() -> None:
         st.session_state["code_inputs_expanded"] = False
     if "code_inputs_epoch" not in st.session_state:
         st.session_state["code_inputs_epoch"] = 0
+    if "ai_source_selector" not in st.session_state:
+        st.session_state["ai_source_selector"] = UPLOAD_SOURCE_LABEL
+    if "ai_plagiarism_code" not in st.session_state:
+        st.session_state["ai_plagiarism_code"] = ""
+    if "ai_baseline_hash" not in st.session_state:
+        st.session_state["ai_baseline_hash"] = _content_hash("")
+    if "ai_last_upload" not in st.session_state:
+        st.session_state["ai_last_upload"] = None
+    if "ai_last_result" not in st.session_state:
+        st.session_state["ai_last_result"] = None
+    if "ai_last_predict_key" not in st.session_state:
+        st.session_state["ai_last_predict_key"] = None
+    if "ai_cached_heatmap_png" not in st.session_state:
+        st.session_state["ai_cached_heatmap_png"] = None
+    if "ai_last_error" not in st.session_state:
+        st.session_state["ai_last_error"] = None
+    if "ai_code_inputs_expanded" not in st.session_state:
+        st.session_state["ai_code_inputs_expanded"] = False
+    if "ai_code_inputs_epoch" not in st.session_state:
+        st.session_state["ai_code_inputs_epoch"] = 0
 
 
 def _on_source_change() -> None:
@@ -498,6 +522,34 @@ def _on_code_edit() -> None:
         st.session_state["source_selector"] = MANUAL_SOURCE_LABEL
         st.session_state["baseline_hash_a"] = None
         st.session_state["baseline_hash_b"] = None
+
+
+def _on_ai_source_change() -> None:
+    """Sync single file AI code input when the user changes the AI Source selector."""
+    selected = st.session_state["ai_source_selector"]
+    st.session_state["ai_code_inputs_expanded"] = selected == MANUAL_SOURCE_LABEL
+    st.session_state["ai_code_inputs_epoch"] = (
+        int(st.session_state.get("ai_code_inputs_epoch", 0)) + 1
+    )
+    if selected in AI_DEMO_SAMPLES:
+        sample_code = AI_DEMO_SAMPLES[selected]["code"]
+        st.session_state["ai_plagiarism_code"] = sample_code
+        st.session_state["ai_baseline_hash"] = _content_hash(sample_code)
+    elif selected == UPLOAD_SOURCE_LABEL:
+        st.session_state["ai_baseline_hash"] = _content_hash(
+            st.session_state["ai_plagiarism_code"]
+        )
+    else:
+        st.session_state["ai_baseline_hash"] = None
+
+
+def _on_ai_code_edit() -> None:
+    """Switch AI Source to Manual Input when edited text diverges from loaded content."""
+    if st.session_state["ai_source_selector"] == MANUAL_SOURCE_LABEL:
+        return
+    if _content_hash(st.session_state["ai_plagiarism_code"]) != st.session_state["ai_baseline_hash"]:
+        st.session_state["ai_source_selector"] = MANUAL_SOURCE_LABEL
+        st.session_state["ai_baseline_hash"] = None
 
 
 def _classify_health(
@@ -726,6 +778,35 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                     help="Calibrated languages for the selected model.",
                     filter_mode=None,
                 )
+                ai_source_options = [
+                    UPLOAD_SOURCE_LABEL,
+                    MANUAL_SOURCE_LABEL,
+                    *AI_DEMO_SAMPLES.keys(),
+                ]
+                selected_ai_source = st.selectbox(
+                    "Source",
+                    options=ai_source_options,
+                    key="ai_source_selector",
+                    on_change=_on_ai_source_change,
+                    filter_mode=None,
+                )
+                if selected_ai_source == UPLOAD_SOURCE_LABEL:
+                    uploaded_ai = st.file_uploader(
+                        "Upload Code (.java)",
+                        type=["java"],
+                        key="ai_uploader",
+                    )
+                    if uploaded_ai is not None:
+                        upload_token_ai = f"{uploaded_ai.name}:{uploaded_ai.size}"
+                        if upload_token_ai != st.session_state["ai_last_upload"]:
+                            decoded_ai = uploaded_ai.getvalue().decode("utf-8", errors="replace")
+                            st.session_state["ai_plagiarism_code"] = decoded_ai
+                            st.session_state["ai_baseline_hash"] = _content_hash(decoded_ai)
+                            st.session_state["ai_last_upload"] = upload_token_ai
+                elif selected_ai_source in AI_DEMO_SAMPLES:
+                    sample = AI_DEMO_SAMPLES[selected_ai_source]
+                    st.caption(sample["description"])
+                    st.caption(f"Expected label: **{sample['expected_label']}**")
             else:
                 st.selectbox(
                     "Model",
@@ -875,6 +956,8 @@ def _render_ai_kpi_panel(
                         help=spec["tooltip"],
                     )
                     st.caption(spec["description"])
+
+        st.caption(AI_TRIAGE_DISCLAIMER)
 
 
 def _render_heatmap_png(
@@ -1213,18 +1296,20 @@ def _render_ai_plagiarism_view(
 ) -> None:
     """Render the AI Plagiarism main view matching Pairwise layout without Code B or Code Diff."""
     ai_model_loaded = bool(ai_health.get("model_loaded"))
+    ai_expander_epoch = int(st.session_state.get("ai_code_inputs_epoch", 0))
 
     code_inputs_expander = st.expander(
         "Code Inputs",
-        expanded=False,
-        key="ai_code_inputs_expander",
+        expanded=bool(st.session_state.get("ai_code_inputs_expanded", False)),
+        key=f"ai_code_inputs_expander_{ai_expander_epoch}",
     )
     with code_inputs_expander:
         submission_code = st.text_area(
-            "Code",
+            "Source Code",
             key="ai_plagiarism_code",
             height=340,
             disabled=not ai_model_loaded,
+            on_change=_on_ai_code_edit,
         )
 
     parse_warning_slot = st.empty()
@@ -1244,36 +1329,65 @@ def _render_ai_plagiarism_view(
         return
 
     if not submission_code.strip():
+        st.session_state["ai_last_predict_key"] = None
+        st.session_state["ai_last_result"] = None
+        st.session_state["ai_cached_heatmap_png"] = None
+        st.session_state["ai_last_error"] = None
         kpi_slot.caption("Add Code to view metrics.")
         heatmap_slot.caption("Add Code to view the heatmap.")
         return
 
-    result: dict[str, Any] | None = None
-    status_code: int | None = None
-    error_detail: str | None = None
-    with heatmap_slot.spinner("Rendering transition heatmap..."):
-        with kpi_slot.spinner("Evaluating AI plagiarism..."):
-            result, status_code, error_detail = request_ai_plagiarism_prediction(
-                api_url=API_URL,
-                code=submission_code,
-                language=language,
-                model=model_id,
-            )
-            if result is not None:
-                _render_ai_kpi_panel(kpi_slot, result)
+    predict_key = _content_hash(
+        f"ai_plagiarism|{model_id or ''}|{language}|balanced|{submission_code}"
+    )
+    if predict_key != st.session_state["ai_last_predict_key"]:
+        result: dict[str, Any] | None = None
+        status_code: int | None = None
+        error_detail: str | None = None
+        heatmap_png: bytes | None = None
+        with heatmap_slot.spinner("Rendering transition heatmap..."):
+            with kpi_slot.spinner("Evaluating AI plagiarism..."):
+                result, status_code, error_detail = request_ai_plagiarism_prediction(
+                    api_url=API_URL,
+                    code=submission_code,
+                    language=language,
+                    operating_mode="balanced",
+                    model=model_id,
+                )
+                if result is not None:
+                    _render_ai_kpi_panel(kpi_slot, result)
 
+            if result is not None:
+                heatmap_png = _render_heatmap_png(
+                    result,
+                    matrix_key="transition_matrix",
+                    title="AST Transition Matrix Heatmap (P)",
+                    colorbar_label="P(next | current)",
+                )
+                _paint_heatmap_panel(heatmap_slot, heatmap_png)
+
+        st.session_state["ai_last_predict_key"] = predict_key
         if result is not None:
-            heatmap_png = _render_heatmap_png(
-                result,
-                matrix_key="transition_matrix",
-                title="AST Transition Matrix Heatmap (P)",
-                colorbar_label="P(next | current)",
-            )
-            _paint_heatmap_panel(heatmap_slot, heatmap_png)
+            st.session_state["ai_last_result"] = result
+            st.session_state["ai_cached_heatmap_png"] = heatmap_png
+            st.session_state["ai_last_error"] = None
+        else:
+            st.session_state["ai_last_result"] = None
+            st.session_state["ai_cached_heatmap_png"] = None
+            st.session_state["ai_last_error"] = (status_code, error_detail)
+    else:
+        cached_result = st.session_state["ai_last_result"]
+        if cached_result is not None:
+            _render_ai_kpi_panel(kpi_slot, cached_result)
+            _paint_heatmap_panel(heatmap_slot, st.session_state["ai_cached_heatmap_png"])
+
+    result = st.session_state["ai_last_result"]
+    last_error = st.session_state["ai_last_error"]
 
     if result is None:
         kpi_slot.caption("Metrics unavailable.")
         heatmap_slot.caption("Heatmap unavailable.")
+        status_code, error_detail = last_error or (None, "Unknown error")
         with error_slot.container():
             if status_code == 422:
                 _render_inline_hint(str(error_detail), tone="red")
@@ -1288,9 +1402,16 @@ def _render_ai_plagiarism_view(
                 st.error(f"Connection to {API_URL} failed: {error_detail}")
         return
 
+    hints: list[str] = []
     if bool(result.get("parse_warnings", False)):
+        hints.append("Code: Syntax error found. Partial tree used.")
+    input_note = result.get("input_note")
+    if input_note:
+        hints.append(str(input_note))
+    if hints:
         with parse_warning_slot.container():
-            _render_inline_hint("Code: Syntax error found. Partial tree used.", tone="amber")
+            for hint in hints:
+                _render_inline_hint(hint, tone="amber")
 
 
 def main() -> None:
