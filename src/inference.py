@@ -572,8 +572,10 @@ def analyze_ai_plagiarism(
 
     input_note: str | None = None
     parsed_source = code
+    java_callable_count: int | None = None
     if language == "java":
         inspection = inspect_java_single_unit(code)
+        java_callable_count = inspection.callable_count
         if inspection.has_empty_body:
             raise InvalidInputError(
                 "The method body has no statements. Paste a method with code inside it."
@@ -595,7 +597,9 @@ def analyze_ai_plagiarism(
             "Paste a complete method."
         )
 
-    if language == "java" and STATE_TO_ID["FUNCTION"] not in res.states:
+    if language == "java" and (
+        java_callable_count == 0 or STATE_TO_ID["FUNCTION"] not in res.states
+    ):
         raise InvalidInputError(
             "No method found. The model was trained on whole methods, so paste a complete method."
         )

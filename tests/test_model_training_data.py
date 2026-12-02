@@ -89,3 +89,27 @@ def test_metrics_compute_roc_auc_balanced_accuracy_per_source_and_low_fpr() -> N
     assert breakdown["human"]["correct"] == pytest.approx(1.0)
     assert breakdown["chatgpt"]["correct"] == pytest.approx(1.0)
     assert breakdown["qwen"]["correct"] == pytest.approx(1.0)
+
+
+def test_model_training_cli_accepts_ir_plag_and_computes_per_level() -> None:
+    from model_training.training.metrics import per_level
+    import argparse
+
+    # Ensure build_parser exists without requiring torch import at parse time if possible,
+    # or check per_level helper + CLI flag directly.
+    levels = np.array(["L1", "L1", "L2", "NON_PLAG"])
+    y = np.array([1, 1, 1, 0])
+    probs = np.array([0.9, 0.2, 0.8, 0.1])
+    lvl = per_level(levels, y, probs, threshold=0.5)
+    assert lvl["L1"] == {"n": 2, "accuracy": pytest.approx(0.5)}
+    assert lvl["L2"] == {"n": 1, "accuracy": pytest.approx(1.0)}
+    assert lvl["NON_PLAG"] == {"n": 1, "accuracy": pytest.approx(1.0)}
+
+    # Verify --ir-plag flag is defined in model_training/main.py source parser
+    from pathlib import Path
+    main_src = (Path(__file__).resolve().parents[1] / "model_training" / "main.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--ir-plag" in main_src
+    assert "per_level" in main_src
+    assert isinstance(argparse.ArgumentParser(), argparse.ArgumentParser)

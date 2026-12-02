@@ -681,6 +681,7 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                     format_func=lambda mid: model_labels.get(mid, mid),
                     help="Select the pairwise plagiarism classifier used for scoring.",
                     filter_mode=None,
+                    persist_state="session",
                 )
             else:
                 st.selectbox(
@@ -708,6 +709,7 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                 format_func=lambda lang: lang.upper() if lang == "cpp" else lang.title(),
                 help="Calibrated languages for the selected model.",
                 filter_mode=None,
+                persist_state="session",
             )
 
             source_options = [
@@ -721,6 +723,7 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                 key="source_selector",
                 on_change=_on_source_change,
                 filter_mode=None,
+                persist_state="session",
             )
 
             if selected_source == UPLOAD_SOURCE_LABEL:
@@ -762,6 +765,7 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                     format_func=lambda mid: ai_model_labels.get(mid, mid),
                     help="Select the AI plagiarism classifier used for scoring.",
                     filter_mode=None,
+                    persist_state="session",
                 )
                 ai_meta = ai_model_by_id.get(selected_model_id) if selected_model_id else None
                 ai_languages = (
@@ -777,6 +781,7 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                     format_func=lambda lang: lang.upper() if lang == "cpp" else lang.title(),
                     help="Calibrated languages for the selected model.",
                     filter_mode=None,
+                    persist_state="session",
                 )
                 ai_source_options = [
                     UPLOAD_SOURCE_LABEL,
@@ -789,6 +794,7 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
                     key="ai_source_selector",
                     on_change=_on_ai_source_change,
                     filter_mode=None,
+                    persist_state="session",
                 )
                 if selected_ai_source == UPLOAD_SOURCE_LABEL:
                     uploaded_ai = st.file_uploader(
@@ -1213,6 +1219,7 @@ def _render_pairwise_plagiarism_view(
                 key="code_a",
                 height=340,
                 on_change=_on_code_edit,
+                persist_state="session",
             )
             hint_slot_a = st.empty()
         with editor_col_b:
@@ -1221,6 +1228,7 @@ def _render_pairwise_plagiarism_view(
                 key="code_b",
                 height=340,
                 on_change=_on_code_edit,
+                persist_state="session",
             )
             hint_slot_b = st.empty()
 
@@ -1310,6 +1318,7 @@ def _render_ai_plagiarism_view(
             height=340,
             disabled=not ai_model_loaded,
             on_change=_on_ai_code_edit,
+            persist_state="session",
         )
 
     parse_warning_slot = st.empty()
@@ -1366,12 +1375,13 @@ def _render_ai_plagiarism_view(
                 )
                 _paint_heatmap_panel(heatmap_slot, heatmap_png)
 
-        st.session_state["ai_last_predict_key"] = predict_key
         if result is not None:
+            st.session_state["ai_last_predict_key"] = predict_key
             st.session_state["ai_last_result"] = result
             st.session_state["ai_cached_heatmap_png"] = heatmap_png
             st.session_state["ai_last_error"] = None
         else:
+            st.session_state["ai_last_predict_key"] = None
             st.session_state["ai_last_result"] = None
             st.session_state["ai_cached_heatmap_png"] = None
             st.session_state["ai_last_error"] = (status_code, error_detail)

@@ -112,6 +112,26 @@ def per_source(
     return out
 
 
+def per_level(
+    levels: np.ndarray,
+    y_true: np.ndarray,
+    probs: np.ndarray,
+    threshold: float = 0.5,
+) -> dict[str, dict[str, object]]:
+    """Compute per obfuscation level (`L1`..`L6` / `NON_PLAG`) accuracy breakdown."""
+    levels_arr = np.asarray(levels)
+    y_arr = np.asarray(y_true).astype(int)
+    pred = np.asarray(probs, dtype=float) >= threshold
+    out: dict[str, dict[str, object]] = {}
+    for lv in sorted({str(val) for val in levels_arr.tolist()}):
+        mask = levels_arr == lv
+        out[lv] = {
+            "n": int(mask.sum()),
+            "accuracy": float((pred[mask] == (y_arr[mask] == 1)).mean()),
+        }
+    return out
+
+
 def format_per_source(breakdown: dict[str, dict[str, object]]) -> str:
     """Format per source accuracy breakdown as a readable table."""
     lines = ["Per source accuracy:"]

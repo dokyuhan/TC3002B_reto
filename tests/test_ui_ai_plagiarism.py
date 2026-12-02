@@ -111,3 +111,77 @@ def test_ai_plagiarism_ui_sample_selection_caching_and_input_note_rendering() ->
         # Rerunning without input change reuses cached AI prediction
         at.run()
         assert mock_post.call_count == 1
+
+
+def test_mode_round_trip_preserves_widget_state_in_both_modes() -> None:
+    """Switching between Pairwise and AI modes preserves code, presets, and selections."""
+    pair_result = {
+        "model_used": "lgbm",
+        "model_version": "0.1.0",
+        "plagiarism_probability": 0.86,
+        "predicted_label": 1,
+        "threshold_used": 0.3555,
+        "markov_similarity_pct": 95.0,
+        "tfidf_cosine_score": 0.22,
+        "markov_jsd": 0.05,
+        "markov_frobenius": 0.12,
+        "perplexity_a": 2.1,
+        "perplexity_b": 2.2,
+        "ast_tokens_a": 90,
+        "ast_tokens_b": 88,
+        "parse_warnings_a": False,
+        "parse_warnings_b": False,
+        "state_names": [f"S{i}" for i in range(12)],
+        "transition_delta": [[0.0] * 12 for _ in range(12)],
+    }
+
+    def _route_post(url: str, *args, **kwargs):
+        if url.endswith("/predict/ai_plagiarism"):
+            return _mock_response(_mock_ai_result())
+        return _mock_response(pair_result)
+
+    with (
+        patch("httpx.get", return_value=_mock_response(_mock_health())),
+        patch("httpx.post", side_effect=_route_post),
+    ):
+        at = AppTest.from_file(APP_PATH, default_timeout=10).run()
+        at.sidebar.selectbox(key="source_selector").select("ConPlag: Plagiarized (sample)").run()
+        saved_code_a = at.session_state["code_a"]
+        assert saved_code_a.strip()
+
+        at.sidebar.selectbox(key="detection_mode_selector").select("AI Plagiarism").run()
+        at.sidebar.selectbox(key="ai_source_selector").select("Qwen2.5-Coder 32B").run()
+        saved_ai_code = at.session_state["ai_plagiarism_code"]
+        assert saved_ai_code.strip()
+
+        # Round trip back to Pairwise Plagiarism
+        at.sidebar.selectbox(key="detection_mode_selector").select("Pairwise Plagiarism").run()
+        assert at.session_state["source_selector"] == "ConPlag: Plagiarized (sample)"
+        assert at.session_state["code_a"] == saved_code_a
+
+        # Round trip back to AI Plagiarism
+        at.sidebar.selectbox(key="detection_mode_selector").select("AI Plagiarism").run()
+        assert at.session_state["ai_source_selector"] == "Qwen2.5-Coder 32B"
+        assert at.session_state["ai_plagiarism_code"] == saved_ai_code
+
+
+def test_ai_plagiarism_transient_error_retries_on_next_rerun() -> None:
+    """Transient HTTP 503 does not poison ai_last_predict_key; next rerun retries and succeeds."""
+    responses = [
+        _mock_response({"detail": "AI plagiarism model artifacts not loaded"}, status_code=503),
+        _mock_response(_mock_ai_result(), status_code=200),
+    ]
+    with (
+        patch("httpx.get", return_value=_mock_response(_mock_health())),
+        patch("httpx.post", side_effect=responses) as mock_post,
+    ):
+        at = AppTest.from_file(APP_PATH, default_timeout=10).run()
+        at.sidebar.selectbox(key="detection_mode_selector").select("AI Plagiarism").run()
+        at.sidebar.selectbox(key="ai_source_selector").select("Qwen2.5-Coder 32B").run()
+        assert mock_post.call_count == 1
+        assert at.session_state["ai_last_result"] is None
+
+        # Next rerun must retry because failure was not cached
+        at.run()
+        assert mock_post.call_count == 2
+        assert at.session_state["ai_last_result"] is not None

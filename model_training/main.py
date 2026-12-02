@@ -25,6 +25,7 @@ from model_training.training.metrics import (
     compute_metrics,
     format_per_source,
     format_summary,
+    per_level,
     per_source,
     save_metrics,
     select_threshold,
@@ -158,6 +159,13 @@ def evaluate(
     if "source" in test:
         metrics["per_source"] = per_source(test["source"], test["y"], probs, predictor.threshold)
         print("\n" + format_per_source(metrics["per_source"]))
+    with np.load(target_data) as f:
+        levels = f["levels"] if "levels" in f.files else None
+    if levels is not None:
+        metrics["per_level"] = per_level(levels, test["y"], probs, predictor.threshold)
+        print("\nPer level accuracy:")
+        for lv, info in metrics["per_level"].items():
+            print(f"  {lv:9s} n={int(info['n']):4d} accuracy={float(info['accuracy']):.3f}")
     save_metrics(target_out, metrics)
     print(f"\nSaved metrics to {target_out}")
 
@@ -192,6 +200,11 @@ def main() -> None:
     ev = sub.add_parser("evaluate", help="Evaluate checkpoint on test or custom --data .npz")
     ev.add_argument("--data", default=None, help="Path to .npz split to evaluate")
     ev.add_argument("--out", default=None, help="Path to output metrics JSON")
+    ev.add_argument(
+        "--ir-plag",
+        action="store_true",
+        help="Evaluate IR Plag diagnostic split (pairwise_plagiarism task only)",
+    )
     pr = sub.add_parser("predict", help="Run predictions on test split")
     pr.add_argument("--index", type=int, default=None, help="Predict only one sample index")
     a = p.parse_args()
@@ -201,7 +214,12 @@ def main() -> None:
     elif a.command == "train":
         train(profile)
     elif a.command == "evaluate":
-        evaluate(profile, a.data, a.out)
+        if a.ir_plag:
+            if not profile.ir_plag_path:
+                raise ValueError(f"--ir-plag is only supported for {TASK_PAIRWISE_PLAGIARISM}")
+            evaluate(profile, profile.ir_plag_path, config.IR_PLAG_METRICS_PATH)
+        else:
+            evaluate(profile, a.data, a.out)
     else:
         predict(profile, a.index)
 
