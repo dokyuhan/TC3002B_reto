@@ -34,11 +34,18 @@ from src.models.registry import (
     load_registered_model,
     validate_task_name,
 )
+from src.preprocessing.filters import inspect_java_single_unit
 from src.preprocessing.normalizer import normalize_source
 from src.preprocessing.parser import parse_to_state_sequence
-from src.vocabulary import DEFAULT_AST_STATES, NUM_STATES
+from src.vocabulary import DEFAULT_AST_STATES, NUM_STATES, STATE_TO_ID
 
 logger = logging.getLogger(__name__)
+
+MIN_AI_AST_STATES = 5
+TOP_LEVEL_TYPE_INPUT_NOTE = (
+    "This input declares a top level type. The model was trained on single methods, "
+    "so the estimate is less reliable. Paste a single method for better accuracy."
+)
 
 
 class ModelNotLoadedError(RuntimeError):
@@ -155,6 +162,8 @@ class AiPlagiarismAnalysis:
     parse_warnings: bool
     state_names: list[str]
     transition_matrix: list[list[float]]
+    operating_mode: Literal["balanced", "low_fpr"] = "balanced"
+    input_note: str | None = None
 
 
 def resolve_model_dir() -> Path:
@@ -561,14 +570,35 @@ def analyze_ai_plagiarism(
             f"Calibrated languages: {calibrated}."
         )
 
-    diag_res = parse_to_state_sequence(code, language=language, strip_boilerplate=True)
+    input_note: str | None = None
+    parsed_source = code
+    if language == "java":
+        inspection = inspect_java_single_unit(code)
+        if inspection.has_empty_body:
+            raise InvalidInputError(
+                "The method body has no statements. Paste a method with code inside it."
+            )
+        if inspection.should_wrap_in_class:
+            parsed_source = f"class W {{\n{code}\n}}"
+        if inspection.declares_top_level_type:
+            input_note = TOP_LEVEL_TYPE_INPUT_NOTE
+
+    diag_res = parse_to_state_sequence(parsed_source, language=language, strip_boilerplate=True)
     if loaded.strip_boilerplate:
         res = diag_res
     else:
-        res = parse_to_state_sequence(code, language=language, strip_boilerplate=False)
+        res = parse_to_state_sequence(parsed_source, language=language, strip_boilerplate=False)
 
-    if len(diag_res.states) < 2 or len(res.states) < 2:
-        raise InvalidInputError("Insufficient valid AST states for Markov transition analysis")
+    if len(diag_res.states) < 2 or len(res.states) < MIN_AI_AST_STATES:
+        raise InvalidInputError(
+            f"Insufficient valid AST states (found {len(res.states)}, need at least {MIN_AI_AST_STATES}). "
+            "Paste a complete method."
+        )
+
+    if language == "java" and STATE_TO_ID["FUNCTION"] not in res.states:
+        raise InvalidInputError(
+            "No method found. The model was trained on whole methods, so paste a complete method."
+        )
 
     diag_matrix = sequence_to_transition_matrix(
         diag_res.states,
@@ -599,7 +629,7 @@ def analyze_ai_plagiarism(
         )
 
     norm_code = normalize_source(
-        code,
+        parsed_source,
         language=language,
         strip_boilerplate=loaded.strip_boilerplate,
     )
@@ -629,4 +659,6 @@ def analyze_ai_plagiarism(
         parse_warnings=bool(res.has_error),
         state_names=list(DEFAULT_AST_STATES[: bundle.num_states]),
         transition_matrix=[[float(val) for val in row] for row in diag_matrix.tolist()],
+        operating_mode=operating_mode,
+        input_note=input_note,
     )
