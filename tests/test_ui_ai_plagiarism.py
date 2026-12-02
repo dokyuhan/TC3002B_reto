@@ -222,7 +222,7 @@ def test_ai_plagiarism_language_switch_to_python_loads_python_samples_and_40x40_
         assert "List<String> tokens" in at.session_state["ai_plagiarism_code"]
 
         at.sidebar.selectbox(key="ai_language_selector").select("python").run()
-        assert "def _summarize_peaks" in at.session_state["ai_plagiarism_code"]
+        assert "def validate_unique" in at.session_state["ai_plagiarism_code"]
         assert mock_post.call_count == 2
         assert mock_post.call_args.kwargs["json"]["language"] == "python"
         assert at.session_state["ai_cached_heatmap_png"] is not None
