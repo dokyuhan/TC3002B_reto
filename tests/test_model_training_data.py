@@ -122,3 +122,12 @@ def test_model_training_cli_accepts_ir_plag_and_computes_per_level() -> None:
     assert lvl["L1"] == {"n": 2, "accuracy": pytest.approx(0.5)}
     assert lvl["L2"] == {"n": 1, "accuracy": pytest.approx(1.0)}
     assert lvl["NON_PLAG"] == {"n": 1, "accuracy": pytest.approx(1.0)}
+
+
+def test_low_fpr_threshold_does_not_force_0_5_floor() -> None:
+    from model_training.export_numpy import low_fpr_threshold
+
+    y = np.array([0, 0, 0, 0, 1, 1])
+    probs = np.array([0.1, 0.2, 0.3, 0.35, 0.4, 0.45])
+    thr = low_fpr_threshold(y, probs, target_fpr=0.05)
+    assert thr < 0.5
