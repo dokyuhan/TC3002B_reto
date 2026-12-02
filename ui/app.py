@@ -1,4 +1,4 @@
-"""Interactive Streamlit dashboard for the AI Code Detector.
+"""Interactive Streamlit dashboard for the AI Code Detector (Java and Python).
 
 Communicates strictly with the FastAPI backend over HTTP via httpx and never
 imports from src/.
@@ -27,8 +27,16 @@ except ImportError:
 API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
 HEALTH_TIMEOUT_S = 2.5
 PREDICT_TIMEOUT_S = 30.0
-UPLOAD_SOURCE_LABEL = "Upload Input"
-MANUAL_SOURCE_LABEL = "Manual Input"
+INPUT_PASTE = "Paste code"
+INPUT_UPLOAD = "Upload a file"
+INPUT_EXAMPLE = "Try an example"
+INPUT_METHODS = (INPUT_PASTE, INPUT_UPLOAD, INPUT_EXAMPLE)
+LANGUAGE_NAMES = {"java": "Java", "python": "Python"}
+FILE_TYPES = {"java": ["java"], "python": ["py"]}
+CODE_HINT = {
+    "java": "Paste one complete Java method.",
+    "python": "Paste one complete Python function (a `def`).",
+}
 
 MODE_LABELS = {"balanced": "Balanced", "low_fpr": "Fewer false alarms"}
 MODE_HELP = (
@@ -125,22 +133,22 @@ def render_transition_heatmap(
     state_names: list[str],
     transition_matrix: list[list[float]],
 ) -> plt.Figure:
-    """Render the 12x12 AST transition matrix of the analyzed function."""
+    """Render the AST transition matrix of the analyzed function (one row and column per state)."""
     size = len(state_names)
-    fig, ax = plt.subplots(figsize=(6.8, 5.8))
+    fig, ax = plt.subplots(figsize=(9.0, 8.0))
     im = ax.imshow(transition_matrix, cmap="Blues", aspect="auto", vmin=0.0, vmax=1.0)
 
     ax.set_xticks(range(size))
     ax.set_yticks(range(size))
-    ax.set_xticklabels(state_names, rotation=45, ha="right", fontsize=8)
-    ax.set_yticklabels(state_names, fontsize=8)
+    ax.set_xticklabels(state_names, rotation=90, fontsize=7)
+    ax.set_yticklabels(state_names, fontsize=7)
     ax.set_xlabel("Next AST Structural State")
     ax.set_ylabel("Current AST Structural State")
     ax.set_title("AST Transition Matrix of Your Function")
 
     for row_idx, row in enumerate(transition_matrix):
         for col_idx, val in enumerate(row):
-            if val >= 0.01:
+            if val >= 0.05:
                 ax.text(
                     col_idx,
                     row_idx,
@@ -148,7 +156,7 @@ def render_transition_heatmap(
                     ha="center",
                     va="center",
                     color="white" if val >= 0.55 else "black",
-                    fontsize=6.5,
+                    fontsize=5.5,
                 )
 
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
@@ -160,7 +168,8 @@ def render_transition_heatmap(
 def _init_session_state() -> None:
     """Initialize session state keys on first page load."""
     defaults: dict[str, Any] = {
-        "source_selector": MANUAL_SOURCE_LABEL,
+        "input_method": INPUT_PASTE,
+        "example_choice": None,
         "code": "",
         "baseline_hash": _content_hash(""),
         "last_upload": None,
@@ -173,26 +182,46 @@ def _init_session_state() -> None:
             st.session_state[key] = value
 
 
-def _on_source_change() -> None:
-    """Load the selected demo sample into the editor when the Source selector changes."""
-    selected = st.session_state["source_selector"]
-    if selected in DEMO_SAMPLES:
-        sample_code = DEMO_SAMPLES[selected]["code"]
-        st.session_state["code"] = sample_code
-        st.session_state["baseline_hash"] = _content_hash(sample_code)
-    elif selected == UPLOAD_SOURCE_LABEL:
+def _load_code(code: str) -> None:
+    """Put code into the editor and remember it, so later edits are detected."""
+    st.session_state["code"] = code
+    st.session_state["baseline_hash"] = _content_hash(code)
+
+
+def _on_language_change() -> None:
+    """Clear the editor when the language changes: code of one language is not valid in the other."""
+    st.session_state["input_method"] = INPUT_PASTE
+    st.session_state["example_choice"] = None
+    st.session_state["last_upload"] = None
+    _load_code("")
+
+
+def _on_input_method_change() -> None:
+    """Load the first example when the user switches to examples."""
+    if st.session_state["input_method"] == INPUT_EXAMPLE:
+        samples = DEMO_SAMPLES.get(st.session_state["language"], {})
+        if samples:
+            first = next(iter(samples))
+            st.session_state["example_choice"] = first
+            _load_code(samples[first]["code"])
+    elif st.session_state["input_method"] == INPUT_UPLOAD:
         st.session_state["baseline_hash"] = _content_hash(st.session_state["code"])
-    else:
-        st.session_state["baseline_hash"] = None
+
+
+def _on_example_change() -> None:
+    """Load the chosen example into the editor."""
+    samples = DEMO_SAMPLES.get(st.session_state["language"], {})
+    choice = st.session_state["example_choice"]
+    if choice in samples:
+        _load_code(samples[choice]["code"])
 
 
 def _on_code_edit() -> None:
-    """Switch Source to Manual Input when edited text diverges from loaded content."""
-    if st.session_state["source_selector"] == MANUAL_SOURCE_LABEL:
+    """Switch the input method to Paste code when the editor text diverges from the loaded example or file."""
+    if st.session_state["input_method"] == INPUT_PASTE:
         return
     if _content_hash(st.session_state["code"]) != st.session_state["baseline_hash"]:
-        st.session_state["source_selector"] = MANUAL_SOURCE_LABEL
-        st.session_state["baseline_hash"] = None
+        st.session_state["input_method"] = INPUT_PASTE
 
 
 def _classify_health(
@@ -252,7 +281,7 @@ def _render_sidebar() -> tuple[str, str]:
     color, tooltip, is_green = _classify_health(health, health_error)
     supported_languages = (
         health.get("supported_languages") if isinstance(health, dict) else None
-    ) or ["java"]
+    ) or list(LANGUAGE_NAMES)
 
     with st.sidebar:
         if is_green:
@@ -266,39 +295,53 @@ def _render_sidebar() -> tuple[str, str]:
         language = st.selectbox(
             "Language",
             options=list(supported_languages),
-            index=0,
-            format_func=lambda lang: lang.title(),
-            help="The model is calibrated for Java methods.",
+            key="language",
+            format_func=lambda lang: LANGUAGE_NAMES.get(lang, lang.title()),
+            on_change=_on_language_change,
+            help="There is one trained model per language.",
         )
 
         operating_mode = st.radio(
             "Sensitivity",
+            key="operating_mode",
             options=list(MODE_LABELS),
             format_func=lambda mode: MODE_LABELS[mode],
             help=MODE_HELP,
         )
 
-        selected_source = st.selectbox(
-            "Source",
-            options=[MANUAL_SOURCE_LABEL, UPLOAD_SOURCE_LABEL, *DEMO_SAMPLES.keys()],
-            key="source_selector",
-            on_change=_on_source_change,
+        st.subheader("Code input")
+        method = st.radio(
+            "How do you want to enter the code?",
+            options=list(INPUT_METHODS),
+            key="input_method",
+            on_change=_on_input_method_change,
         )
 
-        if selected_source == UPLOAD_SOURCE_LABEL:
-            uploaded = st.file_uploader("Upload a Java file", type=["java"], key="uploader")
+        if method == INPUT_UPLOAD:
+            uploaded = st.file_uploader(
+                f"Upload a {LANGUAGE_NAMES.get(language, language)} file",
+                type=FILE_TYPES.get(language, []),
+                key=f"uploader_{language}",
+            )
             if uploaded is not None:
                 token = f"{uploaded.name}:{uploaded.size}"
                 if token != st.session_state["last_upload"]:
-                    decoded = uploaded.getvalue().decode("utf-8", errors="replace")
-                    st.session_state["code"] = decoded
-                    st.session_state["baseline_hash"] = _content_hash(decoded)
+                    _load_code(uploaded.getvalue().decode("utf-8", errors="replace"))
                     st.session_state["last_upload"] = token
 
-        if selected_source in DEMO_SAMPLES:
-            sample = DEMO_SAMPLES[selected_source]
-            st.caption(sample["description"])
-            st.caption(f"Actually written by: **{sample['expected_label']}**")
+        if method == INPUT_EXAMPLE:
+            samples = DEMO_SAMPLES.get(language, {})
+            st.selectbox(
+                "Example",
+                options=list(samples),
+                key="example_choice",
+                on_change=_on_example_change,
+                help="The same function written by a human and by three AI models, so you can compare the results.",
+            )
+            sample = samples.get(st.session_state["example_choice"])
+            if sample is not None:
+                st.caption(sample["description"])
+                st.caption(f"Actually written by: **{sample['expected_label']}**")
 
     return language, operating_mode
 
@@ -387,10 +430,16 @@ def main() -> None:
 
     st.title("AI Code Detector")
     st.write(
-        "Paste one Java function and the model estimates whether it was written by a human or by an AI, "
+        "Paste one function and the model estimates whether it was written by a human or by an AI, "
         "based on the structure of the code."
     )
-    code = st.text_area("Java function", key="code", height=320, on_change=_on_code_edit)
+    code = st.text_area(
+        f"{LANGUAGE_NAMES.get(language, language)} function",
+        key="code",
+        height=320,
+        on_change=_on_code_edit,
+        help=CODE_HINT.get(language, ""),
+    )
 
     st.divider()
     st.subheader("Analysis Results")
@@ -399,7 +448,7 @@ def main() -> None:
         st.session_state["last_analysis_key"] = None
         st.session_state["last_result"] = None
         st.session_state["last_error"] = None
-        st.info("Paste a Java function above, upload a file, or pick a sample in the sidebar.")
+        st.info(f"{CODE_HINT.get(language, 'Paste a function.')} You can also upload a file or try an example from the sidebar.")
     else:
         _analyze(code, language, operating_mode)
 

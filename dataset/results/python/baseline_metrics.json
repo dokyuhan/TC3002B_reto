@@ -1,0 +1,98 @@
+{
+  "val": {
+    "threshold": 0.48999999999999994,
+    "n_samples": 7326,
+    "accuracy": 0.7877422877422877,
+    "balanced_accuracy": 0.7887199082830961,
+    "precision": 0.8464606181455633,
+    "recall": 0.7833910034602076,
+    "f1": 0.8137055229423745,
+    "false_positive_rate": 0.20595118689401537,
+    "roc_auc": 0.8715109187616676,
+    "pr_auc": 0.9098975783444815,
+    "class_names": {
+      "0": "humano",
+      "1": "IA"
+    },
+    "confusion_matrix": [
+      [
+        2375,
+        616
+      ],
+      [
+        939,
+        3396
+      ]
+    ],
+    "per_source": {
+      "chatgpt": {
+        "n": 1744,
+        "label": "IA",
+        "correct": 0.7930045871559633
+      },
+      "deepseek": {
+        "n": 805,
+        "label": "IA",
+        "correct": 0.84472049689441
+      },
+      "human": {
+        "n": 2991,
+        "label": "humano",
+        "correct": 0.7940488131059846
+      },
+      "qwen": {
+        "n": 1786,
+        "label": "IA",
+        "correct": 0.7463605823068309
+      }
+    }
+  },
+  "test": {
+    "threshold": 0.48999999999999994,
+    "n_samples": 7349,
+    "accuracy": 0.7950741597496258,
+    "balanced_accuracy": 0.7958429030776297,
+    "precision": 0.851952545724172,
+    "recall": 0.7916858061552595,
+    "f1": 0.8207142857142857,
+    "false_positive_rate": 0.2,
+    "roc_auc": 0.8784300583655349,
+    "pr_auc": 0.915949354693858,
+    "class_names": {
+      "0": "humano",
+      "1": "IA"
+    },
+    "confusion_matrix": [
+      [
+        2396,
+        599
+      ],
+      [
+        907,
+        3447
+      ]
+    ],
+    "per_source": {
+      "chatgpt": {
+        "n": 1733,
+        "label": "IA",
+        "correct": 0.8113098672821697
+      },
+      "deepseek": {
+        "n": 817,
+        "label": "IA",
+        "correct": 0.8347613219094248
+      },
+      "human": {
+        "n": 2995,
+        "label": "humano",
+        "correct": 0.8
+      },
+      "qwen": {
+        "n": 1804,
+        "label": "IA",
+        "correct": 0.7533259423503326
+      }
+    }
+  }
+}

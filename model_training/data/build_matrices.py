@@ -11,7 +11,6 @@ from src.features.markov import sequence_to_transition_matrix
 
 SPLITS = ("train", "val", "test")
 
-# smoothing_alpha=0.0 es explícito a propósito: la CNN se entrenó sin suavizado y no debe depender del valor por defecto de src.
 def _matrices(tokens: np.ndarray, offsets: np.ndarray, n_states: int) -> np.ndarray:
     """Corta el arreglo plano de tokens con `offsets` y devuelve una matriz por programa, forma (N, K, K)."""
     return np.stack([sequence_to_transition_matrix(tokens[s:e], num_states=n_states, smoothing_alpha=0.0)
@@ -22,6 +21,7 @@ def build_split(npz: "np.lib.npyio.NpzFile", split: str) -> dict[str, np.ndarray
     k = int(npz["num_states"])
     matrices = _matrices(npz[f"{split}_tokens"], npz[f"{split}_offsets"], k)
     return {"X": matrices[:, None],
+            "state_names": npz["state_names"],
             "y": npz[f"{split}_y"].astype(np.int64),
             "group": npz[f"{split}_group_ids"],
             "source": npz[f"{split}_sources"]}
@@ -36,6 +36,6 @@ def convert(sequences_path: str | Path, out_dir: str | Path) -> dict[str, Path]:
             if f"{split}_tokens" not in npz.files:
                 raise KeyError(f"{sequences_path} no tiene la partición '{split}' (tiene {npz.files[:6]}...)")
             paths[split] = out_dir / f"{split}.npz"
-            np.savez(paths[split], **build_split(npz, split))
+            np.savez_compressed(paths[split], **build_split(npz, split))
     return paths
 

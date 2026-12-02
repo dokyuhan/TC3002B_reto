@@ -1,45 +1,47 @@
-# Configuración del proyecto: aquí se cambian rutas e hiperparámetros; main.py y los demás módulos no se tocan.
 
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]   # raíz del repositorio: las rutas funcionan desde cualquier carpeta
+ROOT = Path(__file__).resolve().parents[1]
 
-# --- Entrada del paso Markov (secuencias AST de dataset/preprocessed, generadas con scripts/build_human_vs_ai.py) ---
-SEQUENCES_PATH = str(ROOT / "dataset/preprocessed/human_vs_ai_java_sequences.npz")
+LANGUAGES = ("java", "python")
 
-# --- Rutas de los datos (un .npz por partición con las claves X, y, group y source) ---
-PROCESSED_DIR = str(ROOT / "dataset/processed")
-TRAIN_PATH = f"{PROCESSED_DIR}/train.npz"
-VAL_PATH = f"{PROCESSED_DIR}/val.npz"
-TEST_PATH = f"{PROCESSED_DIR}/test.npz"
 
-# --- Rutas de salida ---
-CHECKPOINT_PATH = str(ROOT / "model_training/checkpoints/best.pt")
-RESULTS_DIR = ROOT / "dataset/results"
-HISTORY_PATH = str(RESULTS_DIR / "history.json")
-TEST_METRICS_PATH = str(RESULTS_DIR / "test_metrics.json")
-BASELINE_METRICS_PATH = str(RESULTS_DIR / "baseline_metrics.json")
+def configure(language: str) -> None:
+    """Apunta datos, resultados y checkpoint al lenguaje elegido; main.py lo llama con --language."""
+    if language not in LANGUAGES:
+        raise ValueError(f"Lenguaje no soportado: {language!r} (soportados: {LANGUAGES})")
+    g = globals()
+    g["LANGUAGE"] = language
+    g["SEQUENCES_PATH"] = str(ROOT / f"dataset/preprocessed/human_vs_ai_{language}_sequences.npz")
+    g["PROCESSED_DIR"] = str(ROOT / f"dataset/processed/{language}")
+    for split in ("train", "val", "test"):
+        g[f"{split.upper()}_PATH"] = f"{g['PROCESSED_DIR']}/{split}.npz"
+    g["CHECKPOINT_PATH"] = str(ROOT / f"model_training/checkpoints/best_{language}.pt")
+    g["RESULTS_DIR"] = ROOT / f"dataset/results/{language}"
+    g["HISTORY_PATH"] = str(g["RESULTS_DIR"] / "history.json")
+    g["TEST_METRICS_PATH"] = str(g["RESULTS_DIR"] / "test_metrics.json")
+    g["BASELINE_METRICS_PATH"] = str(g["RESULTS_DIR"] / "baseline_metrics.json")
+    g["PREDICT_INPUT_PATH"] = g["TEST_PATH"]
 
-# --- Entrenamiento ---
+configure("java")
+
+
 EPOCHS = 100
 BATCH_SIZE = 64
 LEARNING_RATE = 1e-3
-WEIGHT_DECAY = 1e-4
-PATIENCE = 10          # épocas sin mejora de val_loss antes de parar; None desactiva el early stopping
-MIN_DELTA = 1e-4      # mejora mínima de val_loss para contar como mejora
+WEIGHT_DECAY = 0.0
+PATIENCE = 10
+MIN_DELTA = 1e-4
 SEED = 42
-DEVICE = "auto"       # auto | cpu | cuda | mps
-POS_WEIGHT = "auto"   # peso de la clase IA en la pérdida: "auto" = n_humano / n_IA, un número, o None
-EXCLUDE_TRAIN_SOURCES = ()   # fuentes que NO se usan para entrenar, p. ej. ("qwen",) para probar con una IA nunca vista
+DEVICE = "auto"
+POS_WEIGHT = "auto"
+EXCLUDE_TRAIN_SOURCES = ()
 
-# --- Arquitectura de la CNN (canales de entrada y K se leen de los datos) ---
-CONV_CHANNELS = (16, 32)
-HIDDEN_DIM = 64
-DROPOUT = 0.4
+CONV_CHANNELS = (32, 64)
+HIDDEN_DIM = 128
+DROPOUT = 0.1
 POOL_SIZE = 4
 
-# --- Evaluación y predicción ---
-THRESHOLD = None      # None usa el umbral elegido en validación (máx. exactitud balanceada), guardado en el checkpoint
-LOW_FPR_TARGET = 0.05 # modo "pocas falsas alarmas": umbral con a lo sumo este % de código humano marcado como IA
-PREDICT_INPUT_PATH = TEST_PATH
+THRESHOLD = None
+LOW_FPR_TARGET = 0.05
 PREDICT_MAX_SHOW = 10

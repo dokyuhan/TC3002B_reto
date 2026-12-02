@@ -1,27 +1,29 @@
-# model_training: how the AI-code detector is built, trained, tested and exported
+# Guide for the model trainning (folder name: model_training)
 
-This folder holds everything needed to **train and test** the CNN that decides whether **one Java function** was written by a human or by an AI. The app does not use this code at runtime: it only uses the weights that `export_numpy.py` copies into `../models/`.
+This folder holds everything needed to **train and test** the CNN that decides whether **one function (Java or Python)** has characteristic of an AI written code or human written code. There is **one model per language**, each trained on its own data. The app does not use this code at runtime: it only uses the weights that `export_numpy.py` copies into `../models/`.
 
-Run every command from the **repository root**, with `uv run --group train` (this installs PyTorch the first time).
+For a plain-language explanation of every parameter, the training workflow and every metric, read the [model guide](../docs/model_guide.md).
+
+Run every command from the **repository root**, with `uv run --group train` (this installs PyTorch the first time). Every command takes `--language java` (the default) or `--language python`; run the whole sequence once per language.
 
 ```bash
-# 0. Download the raw dataset once (see section 2), then:
-uv run python -m scripts.build_human_vs_ai                            # 1. raw functions -> AST state sequences
-uv run --group train python -m model_training.main build-data         # 2. sequences -> Markov matrices
-uv run --group train python -m model_training.main train              # 3. train, keep the best epoch
-uv run --group train python -m model_training.main evaluate           # 4. test set + per-author report
-uv run --group train python -m model_training.export_numpy            # 5. copy the weights for the app
-uv run --group train python -m model_training.baseline                # (optional) logistic baseline
-uv run --group train python -m pytest model_training/tests            # (optional) torch vs numpy check
+# 0. Download the raw dataset once (see section 2), then, for each language (shown for python):
+uv run python -m scripts.build_human_vs_ai --language python                       # 1. raw functions -> AST state sequences
+uv run --group train python -m model_training.main build-data --language python    # 2. sequences -> Markov matrices
+uv run --group train python -m model_training.main train --language python         # 3. train, keep the best epoch
+uv run --group train python -m model_training.main evaluate --language python      # 4. test set + per-author report
+uv run --group train python -m model_training.export_numpy --language python       # 5. copy the weights for the app
+uv run --group train python -m model_training.baseline --language python           # (optional) logistic baseline
+uv run --group train python -m pytest model_training/tests                         # (optional) torch vs numpy check
 ```
 
 ## 1. The idea
 
 The model learns **structural habits** that differ between human and AI code.
 
-* A function becomes a sequence of 12 AST states (`IMPORT`, `FUNCTION`, `CLASS`, `ASSIGN`, `IF`, `FOR`, `WHILE`, `CALL`, `RETURN`, `EXCEPTION`, `OP`, `OTHER`), using the parser in `src/preprocessing`.
-* The sequence becomes a **12 x 12 Markov transition matrix**: cell `(i, j)` is the probability that state `j` follows state `i`. Each row sums to 1, or is all zeros if the state never appears.
-* The CNN reads that matrix (1 channel, shape `(1, 12, 12)`) and outputs one number: the probability that the function was written by an AI.
+* A function (a Java method or a Python `def`) becomes a sequence of 40 AST states, using the parser in `src/preprocessing`. A state is a syntax-node type (`if_statement`, `method_invocation`, `return_statement`, ...): the 39 most frequent types in the training split of that language, plus `OTHER` for all the rest. `build_human_vs_ai.py` chooses them and saves the list (`state_names`); `export_numpy.py` copies it into the model metadata, so the app uses the same states.
+* The sequence becomes a **40 x 40 Markov transition matrix**: cell `(i, j)` is the probability that state `j` follows state `i`. Each row sums to 1, or is all zeros if the state never appears.
+* The CNN reads that matrix (1 channel, shape `(1, 40, 40)`) and outputs one number: the probability that the function was written by an AI.
 
 **Labels.** `y = 1` means AI-written, `y = 0` means human-written. A second array, `source`, records who wrote each sample (`human`, `chatgpt`, `deepseek`, `qwen`). It is never an input to the model; it only lets us report results per author.
 
@@ -29,15 +31,17 @@ The model learns **structural habits** that differ between human and AI code.
 
 ## 2. The dataset
 
-[HumanVsAICode](https://huggingface.co/datasets/OSS-forge/HumanVsAICode) (CC-BY-SA-4.0, Cotroneo, Improta and Liguori, ISSRE 2025). Each row is one Java function with one human implementation (from GitHub, via CodeSearchNet) and up to three AI implementations: ChatGPT (gpt-3.5-turbo), DeepSeek-Coder-Instruct 33B and Qwen2.5-Coder-Instruct 32B. The Java file has 221,796 functions (505 MB). Download it once; it is gitignored:
+[HumanVsAICode](https://huggingface.co/datasets/OSS-forge/HumanVsAICode) (CC-BY-SA-4.0, Cotroneo, Improta and Liguori, ISSRE 2025). Each row is one function with one human implementation (from GitHub, via CodeSearchNet) and up to three AI implementations: ChatGPT (gpt-3.5-turbo), DeepSeek-Coder-Instruct 33B and Qwen2.5-Coder-Instruct 32B. The Java file has 221,796 functions (505 MB) and the Python file has 285,249 (652 MB). Download what you need once; they are gitignored:
 
 ```bash
 mkdir -p dataset/raw/human_vs_ai_code
-curl -L -o dataset/raw/human_vs_ai_code/java_dataset.jsonl \
-  https://huggingface.co/datasets/OSS-forge/HumanVsAICode/resolve/main/java_dataset.jsonl
+for lang in java python; do
+  curl -L -o dataset/raw/human_vs_ai_code/${lang}_dataset.jsonl \
+    https://huggingface.co/datasets/OSS-forge/HumanVsAICode/resolve/main/${lang}_dataset.jsonl
+done
 ```
 
-**Preprocessing (`scripts/build_human_vs_ai.py`)** samples about 20,000 functions and turns every version into one labeled sample:
+**Preprocessing (`scripts/build_human_vs_ai.py`)** samples about 20,000 functions per language and turns every version into one labeled sample. Java:
 
 | Split | Programs | Human | ChatGPT | DeepSeek | Qwen |
 |---|---|---|---|---|---|
@@ -45,39 +49,47 @@ curl -L -o dataset/raw/human_vs_ai_code/java_dataset.jsonl \
 | val | 10,387 | 3,000 | 2,914 | 2,362 | 2,111 |
 | test | 10,324 | 3,000 | 2,903 | 2,380 | 2,041 |
 
-About 71% of the samples are AI, which is why the training uses class weights and the results use balanced accuracy.
+Python:
+
+| Split | Programs | Human | ChatGPT | DeepSeek | Qwen |
+|---|---|---|---|---|---|
+| train | 34,306 | 13,984 | 8,132 | 3,857 | 8,333 |
+| val | 7,326 | 2,991 | 1,744 | 805 | 1,786 |
+| test | 7,349 | 2,995 | 1,733 | 817 | 1,804 |
+
+About 71% of the Java samples and 59% of the Python samples are AI, which is why the training uses class weights and the results use balanced accuracy. DeepSeek is under-represented in Python because most of its answers wrap the function in imports or a class, and those are dropped (see below).
 
 **Leakage control.** The raw file has no repository column, so functions are kept in blocks of 50 consecutive rows, and every block goes entirely into one split.
 
 **Shortcut control.** The raw data has artifacts that would let a model "cheat". These rules apply to every source equally:
 
-* Comments and whitespace never reach the model. Human code has comments in about 1% of samples against 36-62% for AI code, and the AST skips comment nodes.
-* Samples that declare their own top-level class are dropped (this was mostly AI output; human methods never do it).
-* Methods with an empty body (for example `// Implementation goes here`) are dropped. About 35% of Qwen's outputs were empty stubs.
+* Comments and whitespace never reach the model, because the AST skips comment nodes. In Python, docstrings are skipped too: they appear in 19-51% of AI samples against 2.5% of human ones.
+* Samples that are not exactly one bare function are dropped. In Java that means a sample declaring its own class; in Python it means a sample with imports, classes, extra functions or top-level statements (38-43% of ChatGPT and DeepSeek answers start with `import`, and human samples never do).
+* Functions with an empty body are dropped: only comments, docstrings, `pass`, `...`, `raise NotImplementedError`, or `// Implementation goes here`. About 35% of Qwen's Java outputs were empty stubs.
 * Samples with fewer than 5 AST states are dropped.
 
-Raw rows are bare methods, so each one is wrapped in `class W { ... }` before parsing.
+These rules live in `src/preprocessing/filters.py` and are shared with the app, so a function pasted by a user is judged by the same rules as the training data. Java rows are bare methods, so each one is wrapped in `class W { ... }` before parsing. Python rows are parsed as they are.
 
 ## 3. The process, step by step
 
 ```
-dataset/raw/human_vs_ai_code/java_dataset.jsonl           raw functions (human + 3 AIs)
-        |  scripts/build_human_vs_ai.py
+dataset/raw/human_vs_ai_code/<language>_dataset.jsonl                 raw functions (human + 3 AIs)
+        |  scripts/build_human_vs_ai.py --language <language>
         v
-dataset/preprocessed/human_vs_ai_java_sequences.npz       AST state sequences + labels + authors
+dataset/preprocessed/human_vs_ai_<language>_sequences.npz            AST state sequences + labels + authors
         |  main.py build-data   (data/build_matrices.py)
         v
-dataset/processed/{train,val,test}.npz                    X (N,1,12,12), y, group, source
+dataset/processed/<language>/{train,val,test}.npz                    X (N,1,40,40), state_names, y, group, source
         |  main.py train        (training/trainer.py)
         v
-model_training/checkpoints/best.pt                        best weights + saved threshold
-dataset/results/history.json                              loss and metrics per epoch
+model_training/checkpoints/best_<language>.pt                        best weights + saved threshold
+dataset/results/<language>/history.json                              loss and metrics per epoch
         |  main.py evaluate     (training/metrics.py)
         v
-dataset/results/test_metrics.json                         metrics + per-author report
+dataset/results/<language>/test_metrics.json                         metrics + per-author report
         |  export_numpy.py
         v
-models/ai_detector_weights.npz + models/ai_detector_metadata.json
+models/ai_detector_<language>_weights.npz + ai_detector_<language>_metadata.json
 ```
 
 **Training (`main.py train`).**
@@ -97,20 +109,20 @@ models/ai_detector_weights.npz + models/ai_detector_metadata.json
 
 ## 4. The network
 
-Defined in `network/cnn_torch.py`. With `CONV_CHANNELS = (16, 32)`, the shapes for one function are:
+Defined in `network/cnn_torch.py`. With `CONV_CHANNELS = (32, 64)` and `HIDDEN_DIM = 128`, the shapes for one function are:
 
 ```
-input                    (1, 12, 12)
-Conv 3x3, pad 1 + ReLU   (16, 12, 12)
-MaxPool 2x2              (16, 6, 6)
-Conv 3x3, pad 1 + ReLU   (32, 6, 6)
-AdaptiveAvgPool 4x4      (32, 4, 4)
-Flatten                  512
-Dropout + Linear + ReLU  64
+input                    (1, 40, 40)
+Conv 3x3, pad 1 + ReLU   (32, 40, 40)
+MaxPool 2x2              (32, 20, 20)
+Conv 3x3, pad 1 + ReLU   (64, 20, 20)
+AdaptiveAvgPool 4x4      (64, 4, 4)
+Flatten                  1024
+Dropout + Linear + ReLU  128
 Dropout + Linear         1      <- logit; sigmoid gives P(AI)
 ```
 
-About 37,700 trainable parameters.
+150,145 trainable parameters (320 + 18,496 + 131,200 + 129). The number does not depend on the matrix size, because the adaptive pooling always gives 4 x 4.
 
 ## 5. Configuration (`config.py`)
 
@@ -121,17 +133,18 @@ Paths are computed from the repository root, so the commands work from any folde
 | `EPOCHS` | 100 | Maximum number of epochs |
 | `BATCH_SIZE` | 64 | Samples per update |
 | `LEARNING_RATE` | 1e-3 | Adam step size |
-| `WEIGHT_DECAY` | 1e-4 | L2 regularization |
+| `WEIGHT_DECAY` | 0.0 | L2 regularization (off: the smaller model was underfitting) |
 | `PATIENCE` | 10 | Epochs without improvement before stopping (`None` disables early stopping) |
 | `MIN_DELTA` | 1e-4 | Minimum validation-loss drop that counts as an improvement |
 | `SEED` | 42 | Seed for reproducible runs |
 | `DEVICE` | `auto` | `auto`, `cpu`, `cuda` or `mps` |
 | `POS_WEIGHT` | `"auto"` | Weight of the AI class in the loss (`"auto"`, a number, or `None`) |
 | `EXCLUDE_TRAIN_SOURCES` | `()` | Authors left out of training, for example `("qwen",)` to test on an AI the model never saw |
-| `CONV_CHANNELS` | (16, 32) | Filters in the two convolution layers |
-| `HIDDEN_DIM` | 64 | Units in the hidden linear layer |
-| `DROPOUT` | 0.4 | Dropout probability |
+| `CONV_CHANNELS` | (32, 64) | Filters in the two convolution layers |
+| `HIDDEN_DIM` | 128 | Units in the hidden linear layer |
+| `DROPOUT` | 0.1 | Dropout probability |
 | `POOL_SIZE` | 4 | Output size of the adaptive pooling |
+| `LANGUAGE` | `"java"` | Language the paths point at; set with `--language` through `configure()` |
 | `THRESHOLD` | `None` | Decision threshold at evaluation (`None` uses the one chosen on validation) |
 | `LOW_FPR_TARGET` | 0.05 | Maximum share of human code flagged as AI in the `low_fpr` mode |
 
@@ -143,12 +156,30 @@ If you change the architecture settings, retrain and export again. A saved `best
 
 | Function | What it does |
 |---|---|
-| `build_data()` | Converts the AST sequences in `dataset/preprocessed` into the matrices in `dataset/processed`. |
+| `build_data()` | Converts the AST sequences in `dataset/preprocessed` into the matrices in `dataset/processed/<language>`. |
 | `resolve_pos_weight(y)` | Returns the AI-class weight for the loss (`"auto"` = number of human samples divided by number of AI samples). |
-| `train()` | Runs the training described above and saves `best.pt` and `history.json`. |
+| `train()` | Runs the training described above and saves `best_<language>.pt` and `history.json`. |
 | `evaluate(data_path, out_path)` | Evaluates the checkpoint on a `.npz`, prints the metrics and the per-author report, and saves a JSON. |
 | `predict(index)` | Prints the probability and label for examples of `PREDICT_INPUT_PATH`, or for one example with `--index`. |
-| `main()` | Parses the command (`build-data`, `train`, `evaluate`, `predict`) and calls the right function. |
+| `main()` | Parses the command (`build-data`, `train`, `evaluate`, `predict`) and the `--language` option, points `config` at that language, and calls the right function. |
+
+### `config.py`: settings and per-language paths
+
+Constants only (see section 5), plus one function:
+
+| Function | What it does |
+|---|---|
+| `configure(language)` | Points every path (sequences, matrices, checkpoint, results) at one language, `java` or `python`. `main.py`, `baseline.py` and `export_numpy.py` call it with the value of `--language`. |
+
+### Shared input rules: `src/preprocessing/filters.py` and the parser
+
+These live in `src/` because the app uses them too, so a pasted function is judged like the training data.
+
+| Function | What it does |
+|---|---|
+| `is_single_function(code, language)` | True when the code is exactly one bare function (a Java method that does not declare its own class; a Python `def` with nothing else around it). |
+| `has_empty_body(code, language)` | True for stubs: a body with only comments, docstrings, `pass`, `...` or `raise NotImplementedError`. |
+| `parse_to_state_sequence(...)` (parser) | Turns code into AST states. It skips comments and, for Python, docstrings. |
 
 ### `data/build_matrices.py`: sequences to matrices
 
@@ -240,7 +271,7 @@ If you change the architecture settings, retrain and export again. A saved `best
 
 | Function | What it does |
 |---|---|
-| `flat(split)` | Flattens each `(1, 12, 12)` sample into a vector of 144 numbers. |
+| `flat(split)` | Flattens each `(1, 40, 40)` sample into a vector of 1,600 numbers. |
 | `main()` | Trains a class-balanced logistic regression on those vectors, picks its threshold on validation, evaluates on val and test with the per-author report, and saves `dataset/results/baseline_metrics.json`. |
 
 ### `export_numpy.py`: from training to the app
@@ -248,7 +279,7 @@ If you change the architecture settings, retrain and export again. A saved `best
 | Function | What it does |
 |---|---|
 | `export_weights(state, model_config, path)` | Saves the layer weights from the PyTorch model into a `.npz`. |
-| `main()` | Exports the weights, checks that numpy and PyTorch match, computes the `balanced` and `low_fpr` thresholds, and writes the metrics to `models/ai_detector_metadata.json`. |
+| `main()` | Exports the weights of the chosen `--language`, checks that numpy and PyTorch match, computes the `balanced` and `low_fpr` thresholds, and writes the metrics to `models/ai_detector_<language>_metadata.json`. |
 
 ### `tests/test_numpy_parity.py`
 
@@ -256,41 +287,88 @@ Builds random PyTorch networks with 1 and 3 input channels, exports them, and ch
 
 ## 7. Results
 
-Model with the default configuration, evaluated on the held-out test split (10,324 functions; the test blocks never appear in training). The threshold (0.50) was chosen on validation.
+Each model is evaluated on the held-out test split of its own language (the test blocks never appear in training). The threshold was chosen on validation: 0.51 for Java and 0.52 for Python.
 
-| | CNN | Logistic baseline |
+| | Java CNN | Java baseline | Python CNN | Python baseline |
+|---|---|---|---|---|
+| Test functions | 10,324 | 10,324 | 7,349 | 7,349 |
+| Accuracy | 0.767 | 0.740 | 0.794 | 0.795 |
+| Balanced accuracy | 0.783 | 0.764 | 0.801 | 0.796 |
+| ROC-AUC | 0.874 | 0.850 | 0.888 | 0.878 |
+| AI code detected (recall) | 0.746 | 0.706 | 0.766 | 0.792 |
+| Human code flagged as AI | 0.180 | 0.179 | 0.165 | 0.200 |
+
+The baseline is a class-balanced logistic regression on the same matrix. The CNN beats it by about 2 points of balanced accuracy in Java and by only 0.5 in Python, where the baseline detects more AI code but flags more human code (with 12 states the gaps were 5 and 3 points: the larger matrix helps the simple model too, so most of the signal is in the matrix). Always answering "AI" would score a plain accuracy of 0.709 in Java and 0.592 in Python, which is why the table also gives the balanced accuracy.
+
+Share correctly classified per author in the test split (CNN):
+
+| Author | Java | Python |
 |---|---|---|
-| Balanced accuracy | 0.732 | 0.698 |
-| ROC-AUC | 0.823 | 0.774 |
-| AI code detected (recall) | 0.663 | 0.610 |
-| Human code flagged as AI | 0.199 | 0.213 |
+| human (accepted as human) | 0.820 | 0.835 |
+| ChatGPT (detected) | 0.713 | 0.777 |
+| DeepSeek (detected) | 0.882 | 0.807 |
+| Qwen (detected) | 0.634 | 0.738 |
 
-Share correctly classified, per author, in the test split:
+The `low_fpr` mode flags about 5% of human code as AI: threshold 0.74 for Java (5.6% on test, detects 56.1% of AI code) and 0.79 for Python (4.4% on test, detects 53.0%).
 
-| Author | CNN | Baseline |
-|---|---|---|
-| human (accepted as human) | 0.801 | 0.787 |
-| ChatGPT (detected) | 0.634 | 0.575 |
-| DeepSeek (detected) | 0.829 | 0.792 |
-| Qwen (detected) | 0.512 | 0.448 |
+**Test with an AI the model never saw.** To check that a model learns general traits of AI code and does not memorize one model's style, I trained a second copy of each model with `EXCLUDE_TRAIN_SOURCES = ("qwen",)` and tested it on the full test split.
 
-The `low_fpr` mode (threshold 0.68) flags 5.0% of human code as AI on test and detects 44.5% of AI code.
+| | Java, Qwen seen | Java, Qwen never seen | Python, Qwen seen | Python, Qwen never seen |
+|---|---|---|---|---|
+| Qwen code detected | 0.634 | 0.565 | 0.738 | 0.530 |
+| ChatGPT code detected | 0.713 | 0.713 | 0.777 | 0.792 |
+| DeepSeek code detected | 0.882 | 0.886 | 0.807 | 0.823 |
+| Human code accepted as human | 0.820 | 0.819 | 0.835 | 0.825 |
+| Balanced accuracy (all authors) | 0.783 | 0.774 | 0.801 | 0.757 |
+| ROC-AUC | 0.874 | 0.860 | 0.888 | 0.839 |
 
-**Test with an AI the model never saw.** To check that the model learns general traits of AI code and does not memorize one model's style, I trained a second copy with `EXCLUDE_TRAIN_SOURCES = ("qwen",)` and tested it on the full test split:
-
-| | Qwen seen in training | Qwen never seen |
-|---|---|---|
-| Qwen code detected | 0.512 | 0.519 |
-| Balanced accuracy (all authors) | 0.732 | 0.731 |
-| ROC-AUC | 0.823 | 0.820 |
-
-Detection of Qwen does not drop when it is left out of training, so the model is not relying on traits specific to the AIs it saw. Qwen is hard to detect in both cases. This was a single run with one seed and one held-out model, so treat it as supporting evidence, not as proof.
+**How to read this.** When Qwen is left out of training, detection of Qwen falls by 7 points in Java and 21 points in Python, while the other two AIs are detected as before. So part of what the models detect are habits specific to the AIs they saw, and they generalize only partly to an AI they have never seen. Expect lower accuracy on code from other LLMs than the three in the dataset. These were single runs with one seed and one held-out model, so treat them as supporting evidence, not as proof.
 
 ## 8. Known limits
 
-* The detector is **moderately accurate**: about 20% of human functions are flagged as AI at the default threshold, and a third of AI functions are missed. It should be presented as a signal, not as proof of AI authorship.
-* The 12 x 12 matrix discards names, comments and formatting on purpose (they are shortcuts in this dataset), so only structure is left, and Qwen's code looks very human structurally.
-* The CNN beats the logistic baseline, but a gradient-boosted tree model scored higher on the same 144 numbers in a quick check (ROC-AUC about 0.85 against 0.82). The convolution is not a natural fit for these matrices.
-* The training samples are single methods (a median of 30-53 AST tokens), not whole programs, and the AI code was generated from docstrings. Results may not carry over to whole files or to other LLMs.
+* The detectors are **moderately accurate**: 16-18% of human functions are flagged as AI at the default threshold, and about a quarter of AI functions are missed. Present the result as a signal, not as proof of AI authorship.
+* The matrix discards names, comments and formatting on purpose (they are shortcuts in this dataset), so only structure is left.
+* **The human code is older than the AI code.** The human functions come from GitHub snapshots in CodeSearchNet, while the AI code was generated recently. The model may therefore partly learn "modern versus old style" and not only "AI versus human". For example, Python f-strings appear in about 1% of the human samples against 10-21% of the AI ones. The result may not carry over to human code written recently.
+* The CNN beats the logistic baseline, but only by 2 points (Java) and 0.5 points (Python) of balanced accuracy. With the earlier 12-state matrix, a gradient-boosted tree model also scored slightly higher than the CNN (ROC-AUC 0.850 against 0.840 in Java). The convolution is not a natural fit for these matrices.
+* The 40 states are the most frequent syntax-node types, so rare ones fall in `OTHER` (for example Java `for_statement` and `while_statement`). The state list depends on the training data of each language.
+* The training samples are single functions (a median of 30-53 AST tokens), not whole programs, and the AI code was generated from docstrings. Results may not carry over to whole files or to other LLMs.
+* In Python, most DeepSeek answers wrapped the function in imports or a class and were dropped, so DeepSeek has far fewer Python samples (3,857 against 13,984 human in training).
 * There is no repository column in the raw data, so the split uses blocks of consecutive rows; some leakage between neighbouring blocks is still possible.
-* Only Java is supported.
+* Only Java and Python are supported, and each has its own model; a function is always judged by the model of the language you choose. Code pasted under the wrong language still gets a number, but the app shows a syntax warning and the result is meaningless.
+
+## 9. Notes on the code
+
+The `.py` files in this folder have no inline `#` comments (only docstrings, and the `# noqa` lint markers). The explanations that used to be comments are here, file by file.
+
+**`config.py`**
+* Settings are grouped in blocks: language and paths, training, network architecture, and evaluation or prediction.
+* `ROOT` is the repository root, so every path works from any folder.
+* `configure(language)` points all paths to one language. The line `configure("java")` only sets the default; `main.py`, `baseline.py` and `export_numpy.py` call `configure()` again with the value of `--language`, so it is not a restriction to Java.
+* The matrix step reads the AST sequences from `dataset/preprocessed/` (made by `scripts/build_human_vs_ai.py`). Each split (`train.npz`, `val.npz`, `test.npz`) holds the keys `X`, `y`, `group` and `source`.
+* `WEIGHT_DECAY` is L2 regularization. `PATIENCE` is the number of epochs without a validation-loss improvement before stopping (`None` turns early stopping off). `MIN_DELTA` is the smallest drop that counts as an improvement.
+* `POS_WEIGHT` is the weight of the AI class in the loss: `"auto"` means n_human / n_AI, a number sets it by hand, and `None` uses no weight. `EXCLUDE_TRAIN_SOURCES` lists authors kept out of training, for example `("qwen",)` for the unseen-AI test.
+* The number of input channels and of states `K` are read from the data, not from `config.py`.
+* `THRESHOLD = None` means the evaluation uses the threshold chosen on validation (best balanced accuracy), which is stored in the checkpoint. `LOW_FPR_TARGET` is the share of human code that the "fewer false alarms" mode may flag as AI.
+
+**`data/build_matrices.py`.** `smoothing_alpha=0.0` is written on purpose: the CNN was trained without smoothing, so the result must not depend on the default value in `src/`.
+
+**`data/features.py`.** The AST category names will be saved in `INPUT_SPEC` once they are defined there.
+
+**`network/cnn_torch.py`.** The pooling before the linear layers is adaptive, so tiny matrices are not reduced to 1 x 1.
+
+**`network/predictor.py`.** The predictor reuses the state order and the normalization of the training. A single example `(C, K, K)` is accepted as well as a batch.
+
+**`training/metrics.py`.** The positive class (label 1) is code written by an AI. That is why "recall" means "share of AI code detected" and "false positive rate" means "share of human code flagged as AI".
+
+**`training/trainer.py`**
+* `TrainConfig.pos_weight` is the AI-class weight in the loss, and `None` means no weights.
+* The model returns logits of shape `(B,)` and the labels have shape `(B,)`, so the loss compares them directly.
+* The train metrics are computed in evaluation mode (without dropout), so they can be compared fairly with the validation metrics.
+
+**`main.py`.** The threshold is chosen on validation, with the best weights, and never on the test split. Choosing it on test would inflate the test result.
+
+**`export_numpy.py`.** The export runs two checks before writing the files:
+1. numpy equals PyTorch: the probabilities must differ by less than 1e-4. It compares probabilities and not logits, because the logits of a bigger network carry more float32 noise in absolute value, and the app only uses the probability.
+2. The two thresholds are stored: `balanced` (saved in the checkpoint) and `low_fpr` (few false alarms).
+
+**`tests/test_numpy_parity.py`.** The `# noqa: E402` markers are there because the imports come after a `sys.path` change and a PyTorch check.

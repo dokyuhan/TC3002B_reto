@@ -13,7 +13,7 @@ class Predictor:
         self.device = get_device(device)
         self.model, ckpt = load_checkpoint(checkpoint_path, self.device)
         self.config = ckpt["model_config"]
-        self.input_spec = ckpt["extra"].get("input_spec")   # orden de estados y normalización del entrenamiento
+        self.input_spec = ckpt["extra"].get("input_spec")
         self.threshold = float(ckpt["threshold"] if threshold is None else threshold)
         if not 0.0 < self.threshold < 1.0:
             raise ValueError(f"El umbral debe estar en (0, 1), se recibió {self.threshold}")
@@ -23,7 +23,7 @@ class Predictor:
         if isinstance(X, torch.Tensor):
             X = X.detach().cpu().numpy()
         X = np.asarray(X, dtype=np.float32)
-        if X.ndim == 3:                      # un solo ejemplo (C, K, K)
+        if X.ndim == 3:
             X = X[None]
         validate_features(X)
         expected = (self.config["in_channels"], self.config["n_states"], self.config["n_states"])

@@ -19,7 +19,7 @@ class TrainConfig:
     min_delta: float
     weight_decay: float
     seed: int
-    pos_weight: float | None = None   # peso de la clase IA en la pérdida; None = sin pesos
+    pos_weight: float | None = None
 
 class EarlyStopping:
     """Detiene el entrenamiento cuando val_loss no mejora en `patience` épocas seguidas."""
@@ -49,7 +49,7 @@ def train_one_epoch(model: nn.Module, loader: DataLoader, optimizer: torch.optim
     for X, y in loader:
         X, y = X.to(device), y.to(device)
         optimizer.zero_grad(set_to_none=True)
-        loss = criterion(model(X), y)          # logits (B,) vs y (B,)
+        loss = criterion(model(X), y)
         loss.backward()
         optimizer.step()
         total += loss.item() * len(y)
@@ -82,7 +82,6 @@ def fit(model: nn.Module, train_loader: DataLoader, val_loader: DataLoader, cfg:
 
     for epoch in range(1, cfg.epochs + 1):
         train_one_epoch(model, train_loader, optimizer, criterion, device)
-        # Métricas de train en modo eval (sin dropout) para compararlas con validación.
         tr_loss, tr_p, tr_y = run_inference(model, train_loader, device, criterion)
         va_loss, va_p, va_y = run_inference(model, val_loader, device, criterion)
         tr, va = compute_metrics(tr_y, tr_p), compute_metrics(va_y, va_p)

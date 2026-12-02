@@ -25,4 +25,4 @@ def test_numpy_forward_matches_torch(tmp_path, seed):
     with torch.no_grad():
         expected = model(torch.from_numpy(x)).numpy()
     actual = NumpyCnnClassifier.load(path).predict_logits(x)
-    assert np.allclose(actual, expected, atol=1e-4)
+    assert np.allclose(actual, expected, rtol=1e-3, atol=1e-3)

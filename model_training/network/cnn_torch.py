@@ -25,7 +25,7 @@ class AiCodeCNN(nn.Module):
             "conv_channels": [int(c1), int(c2)], "hidden_dim": int(hidden_dim),
             "dropout": float(dropout), "pool_size": int(pool_size),
         }
-        use_maxpool = n_states >= 4  # evita reducir matrices diminutas a 1x1
+        use_maxpool = n_states >= 4
         self.features = nn.Sequential(
             nn.Conv2d(in_channels, c1, kernel_size=3, padding=1),
             nn.ReLU(),

@@ -43,8 +43,8 @@ pnpm-debug.log*
 # Generated data
 *.npz
 !dataset/preprocessed/*.npz
-!models/ai_detector_weights.npz
-!dataset/processed/*.npz
+!models/ai_detector_*_weights.npz
+!dataset/processed/**/*.npz
 *.npy
 *.parquet
 !dataset/preprocessed/*.parquet
@@ -68,7 +68,7 @@ data/processed/
 *.pkl
 *.joblib
 checkpoints/*
-!model_training/checkpoints/best.pt
+!model_training/checkpoints/best_*.pt
 runs/
 mlruns/
 wandb/

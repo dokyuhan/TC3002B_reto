@@ -1,0 +1,48 @@
+{
+  "threshold": 0.5199999999999999,
+  "n_samples": 7349,
+  "accuracy": 0.7942577221390665,
+  "balanced_accuracy": 0.8006252190337133,
+  "precision": 0.8710182767624021,
+  "recall": 0.7661920073495636,
+  "f1": 0.8152492668621701,
+  "false_positive_rate": 0.1649415692821369,
+  "roc_auc": 0.8882182292796981,
+  "pr_auc": 0.9225904475427943,
+  "class_names": {
+    "0": "humano",
+    "1": "IA"
+  },
+  "confusion_matrix": [
+    [
+      2501,
+      494
+    ],
+    [
+      1018,
+      3336
+    ]
+  ],
+  "per_source": {
+    "chatgpt": {
+      "n": 1733,
+      "label": "IA",
+      "correct": 0.7766878245816503
+    },
+    "deepseek": {
+      "n": 817,
+      "label": "IA",
+      "correct": 0.806609547123623
+    },
+    "human": {
+      "n": 2995,
+      "label": "humano",
+      "correct": 0.8350584307178631
+    },
+    "qwen": {
+      "n": 1804,
+      "label": "IA",
+      "correct": 0.7378048780487805
+    }
+  }
+}

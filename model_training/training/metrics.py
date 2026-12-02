@@ -4,7 +4,6 @@ import numpy as np
 from sklearn.metrics import (accuracy_score, average_precision_score, balanced_accuracy_score, confusion_matrix,
                              f1_score, precision_score, recall_score, roc_auc_score)
 
-# Clase positiva (1) = código escrito por una IA.
 CLASS_NAMES = {0: "humano", 1: "IA"}
 
 def compute_metrics(y_true: np.ndarray, probs: np.ndarray, threshold: float = 0.5) -> dict:

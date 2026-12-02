@@ -4,7 +4,7 @@
 
 This branch trains a single function human versus AI code detector. It uses one dataset that we added ourselves; it is not part of the course dataset catalog (`TC3002B.570`, `data/raw/onedrive/url.txt`).
 
-1. HumanVsAICode (Java subset). Each function has one human implementation and up to three AI implementations (ChatGPT gpt-3.5-turbo, DeepSeek-Coder-Instruct 33B, Qwen2.5-Coder-Instruct 32B). We sample about 20,000 functions and keep the raw files out of the repository.
+1. HumanVsAICode (Java and Python subsets). Each function has one human implementation and up to three AI implementations (ChatGPT gpt-3.5-turbo, DeepSeek-Coder-Instruct 33B, Qwen2.5-Coder-Instruct 32B). We sample about 20,000 functions per language and keep the raw files out of the repository.
    - Dataset: https://huggingface.co/datasets/OSS-forge/HumanVsAICode (license CC-BY-SA-4.0)
    - Paper: Cotroneo, Improta and Liguori. Human-Written vs. AI-Generated Code: A Large-Scale Study of Defects, Vulnerabilities, and Complexity. ISSRE 2025 (https://doi.org/10.1109/ISSRE66568.2025.00035)
    - Human code comes from CodeSearchNet through the HMCorp dataset (https://doi.org/10.1145/3705300)

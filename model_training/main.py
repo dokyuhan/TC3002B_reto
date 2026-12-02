@@ -35,7 +35,7 @@ def train() -> None:
     if info != get_data_info(val_data["X"]):
         raise ValueError("train y val tienen dimensiones distintas")
     pos_weight = resolve_pos_weight(train_data["y"])
-    print(f"Dispositivo: {device} | train={len(train_data['y'])} val={len(val_data['y'])} | {info} | "
+    print(f"Lenguaje: {config.LANGUAGE} | Dispositivo: {device} | train={len(train_data['y'])} val={len(val_data['y'])} | {info} | "
           f"IA en train={train_data['y'].mean():.2f} | pos_weight={pos_weight} | sin entrenar con: {list(config.EXCLUDE_TRAIN_SOURCES)}")
 
     model = AiCodeCNN(**info, conv_channels=config.CONV_CHANNELS, hidden_dim=config.HIDDEN_DIM,
@@ -48,12 +48,11 @@ def train() -> None:
 
     history, best_epoch = fit(model, train_loader, val_loader, cfg, device, config.CHECKPOINT_PATH)
 
-    # Umbral elegido con validación (con los mejores pesos); nunca con test.
     _, val_probs, val_y = run_inference(model, val_loader, device)
     threshold = select_threshold(val_y, val_probs)
     save_checkpoint(config.CHECKPOINT_PATH, model, threshold=threshold,
                     extra={"best_epoch": best_epoch, "val_loss": history[best_epoch - 1]["val_loss"],
-                           "input_spec": INPUT_SPEC, "pos_weight": pos_weight,
+                           "input_spec": INPUT_SPEC, "pos_weight": pos_weight, "language": config.LANGUAGE,
                            "excluded_sources": list(config.EXCLUDE_TRAIN_SOURCES)})
     print(f"\nMejor época: {best_epoch} | umbral (máx. exactitud balanceada en validación): {threshold:.2f}")
     print(format_summary(compute_metrics(val_y, val_probs, threshold), "Validación"))
@@ -62,8 +61,9 @@ def train() -> None:
     Path(config.HISTORY_PATH).write_text(json.dumps(history, indent=2))
     print(f"\nCheckpoint: {config.CHECKPOINT_PATH} | historial: {config.HISTORY_PATH}")
 
-def evaluate(data_path: str = config.TEST_PATH, out_path: str = config.TEST_METRICS_PATH) -> None:
+def evaluate(data_path: str | None = None, out_path: str | None = None) -> None:
     """Evalúa el checkpoint en `data_path` y escribe las métricas en JSON, con el desglose por autor si hay `source`."""
+    data_path, out_path = data_path or config.TEST_PATH, out_path or config.TEST_METRICS_PATH
     predictor = Predictor(config.CHECKPOINT_PATH, config.DEVICE, config.THRESHOLD)
     test = load_split(data_path)
     probs = predictor.predict_proba(test["X"])
@@ -92,15 +92,18 @@ def predict(index: int | None) -> None:
 def main() -> None:
     """Punto de entrada: elige entre build-data, train, evaluate y predict; todos los valores salen de config.py."""
     p = argparse.ArgumentParser(description="Entrena, evalúa o usa la CNN (la configuración está en config.py).")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("-l", "--language", choices=config.LANGUAGES, default="java", help="lenguaje del modelo (por defecto java)")
     sub = p.add_subparsers(dest="command", required=True)
-    sub.add_parser("build-data", help="genera las matrices de transición en dataset/processed")
-    sub.add_parser("train", help="entrena y guarda el mejor checkpoint")
-    ev = sub.add_parser("evaluate", help="evalúa el checkpoint sobre test (o sobre otro .npz con --data)")
+    sub.add_parser("build-data", parents=[common], help="genera las matrices de transición en dataset/processed/<lenguaje>")
+    sub.add_parser("train", parents=[common], help="entrena y guarda el mejor checkpoint")
+    ev = sub.add_parser("evaluate", parents=[common], help="evalúa el checkpoint sobre test (o sobre otro .npz con --data)")
     ev.add_argument("--data", default=None, help="ruta del .npz a evaluar (por defecto TEST_PATH)")
     ev.add_argument("--out", default=None, help="ruta del JSON de métricas (por defecto TEST_METRICS_PATH)")
-    pr = sub.add_parser("predict", help="clasifica ejemplos del archivo PREDICT_INPUT_PATH")
+    pr = sub.add_parser("predict", parents=[common], help="clasifica ejemplos del archivo PREDICT_INPUT_PATH")
     pr.add_argument("--index", type=int, default=None, help="predecir solo este ejemplo")
     a = p.parse_args()
+    config.configure(a.language)
     if a.command == "build-data":
         build_data()
     elif a.command == "train":

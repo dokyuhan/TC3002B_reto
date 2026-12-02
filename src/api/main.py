@@ -1,4 +1,4 @@
-"""FastAPI HTTP transport layer for the AI-code detector."""
+"""FastAPI HTTP transport layer for the AI-code detector (Java and Python)."""
 
 from __future__ import annotations
 
@@ -34,13 +34,14 @@ class PredictRequest(BaseModel):
     """Request schema for POST /predict."""
 
     code: str
-    language: Literal["java"] = "java"
+    language: Literal["java", "python"] = "java"
     operating_mode: Literal["balanced", "low_fpr"] = "balanced"
 
 
 class PredictResponse(BaseModel):
     """Response schema for POST /predict."""
 
+    language: str
     ai_probability: float
     predicted_label: int
     threshold_used: float
@@ -58,12 +59,12 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     """Load the trained model once on startup and clear references on shutdown."""
     application.state.bundle = load_model_bundle(resolve_model_dir())
     yield
-    application.state.bundle = ModelBundle(model_loaded=False)
+    application.state.bundle = ModelBundle()
 
 
 app = FastAPI(
     title="AI Code Detector API",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
@@ -81,7 +82,7 @@ def _get_bundle(request: Request) -> ModelBundle:
     bundle = getattr(request.app.state, "bundle", None)
     if isinstance(bundle, ModelBundle):
         return bundle
-    return ModelBundle(model_loaded=False)
+    return ModelBundle()
 
 
 @app.get("/health", response_model=HealthResponse)

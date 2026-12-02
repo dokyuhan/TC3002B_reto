@@ -2,7 +2,7 @@ import numpy as np
 
 INPUT_SPEC = {
     "normalization": "filas_normalizadas",
-    "state_order": None,   # lista de nombres de categorías AST cuando se defina
+    "state_order": None,
 }
 
 def validate_transition_matrices(P: np.ndarray, atol: float = 1e-4) -> None:
