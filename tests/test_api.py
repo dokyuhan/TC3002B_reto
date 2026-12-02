@@ -417,3 +417,144 @@ def test_predict_multi_model_selection_and_invalid_model_422(
         lgbm_body["plagiarism_probability"], abs=1e-9
     )
     assert lgbm_body["transition_delta"] == cnn_body["transition_delta"]
+
+
+JAVA_BARE_METHOD = """protected static String getRemainingPath(List<String> tokens, int i, int end) {
+    if (tokens == null || i < 0 || i >= end) {
+        throw new IllegalArgumentException("invalid range");
+    }
+    StringBuilder sb = new StringBuilder();
+    for (int j = i; j < end; j++) {
+        sb.append(tokens.get(j));
+        if (j < end - 1) {
+            sb.append("/");
+        }
+    }
+    return sb.toString();
+}"""
+
+
+def test_health_and_ai_plagiarism_predict_on_bare_java_method(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET /health exposes ai_plagiarism CNN and POST /predict/ai_plagiarism scores bare methods."""
+    repo_models = Path(__file__).resolve().parents[1] / "models"
+    monkeypatch.setenv("MODEL_DIR", str(repo_models))
+    with TestClient(app) as client:
+        health = client.get("/health").json()
+        ai_health = health["tasks"]["ai_plagiarism"]
+        assert ai_health["model_loaded"] is True
+        assert ai_health["default_model"] == "cnn"
+        assert [item["id"] for item in ai_health["available_models"]] == ["cnn"]
+
+        bal_resp = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": JAVA_BARE_METHOD, "language": "java"},
+        )
+        low_resp = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": JAVA_BARE_METHOD, "language": "java", "operating_mode": "low_fpr"},
+        )
+
+    assert bal_resp.status_code == 200
+    assert low_resp.status_code == 200
+    bal = bal_resp.json()
+    low = low_resp.json()
+    assert bal["model_used"] == "cnn"
+    assert bal["parse_warnings"] is False
+    assert bal["input_note"] is None
+    assert bal["operating_mode"] == "balanced"
+    assert bal["threshold_used"] == pytest.approx(0.5)
+    assert 0.0 <= bal["ai_probability"] <= 1.0
+    assert low["operating_mode"] == "low_fpr"
+    assert low["threshold_used"] == pytest.approx(0.68)
+
+
+def test_ai_plagiarism_full_class_with_import_sets_input_note_without_parse_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Full Java class with leading import parses cleanly and surfaces an input_note warning."""
+    repo_models = Path(__file__).resolve().parents[1] / "models"
+    monkeypatch.setenv("MODEL_DIR", str(repo_models))
+    code = (
+        "import java.util.*;\n"
+        "public class Demo {\n"
+        "    public int sum(int n) {\n"
+        "        int s = 0;\n"
+        "        for (int i = 0; i < n; i++) s += i;\n"
+        "        return s;\n"
+        "    }\n"
+        "}\n"
+    )
+    with TestClient(app) as client:
+        resp = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": code, "language": "java"},
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["parse_warnings"] is False
+    assert body["input_note"] is not None
+    assert "single methods" in body["input_note"]
+
+
+def test_ai_plagiarism_rejects_non_method_and_short_inputs_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty stubs, non method fragments, short inputs, and uncalibrated languages return 422."""
+    repo_models = Path(__file__).resolve().parents[1] / "models"
+    monkeypatch.setenv("MODEL_DIR", str(repo_models))
+    with TestClient(app) as client:
+        empty_stub = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": "public void f() { /* TODO */ }", "language": "java"},
+        )
+        no_method = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": "int x = 1; int y = 2; int z = x + y;", "language": "java"},
+        )
+        lambda_only = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": "Runnable r = () -> {};", "language": "java"},
+        )
+        imports_only = client.post(
+            "/predict/ai_plagiarism",
+            json={
+                "code": (
+                    "import a.b.c;\nimport d.e.f;\nimport g.h.i;\n"
+                    "import j.k.l;\nimport m.n.o;"
+                ),
+                "language": "java",
+            },
+        )
+        bare_ctor = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": "public Foo(int x) { this.x = x; }", "language": "java"},
+        )
+        bad_lang = client.post(
+            "/predict/ai_plagiarism",
+            json={"code": "def f(x): return x + 1", "language": "python"},
+        )
+
+    assert empty_stub.status_code == 422
+    assert "no statements" in empty_stub.json()["detail"]
+    assert no_method.status_code == 422
+    assert "No method found" in no_method.json()["detail"]
+    assert lambda_only.status_code == 422
+    assert "No method found" in lambda_only.json()["detail"]
+    assert imports_only.status_code == 422
+    assert "No method found" in imports_only.json()["detail"]
+    assert bare_ctor.status_code == 200
+    assert bare_ctor.json()["parse_warnings"] is False
+    assert bare_ctor.json()["input_note"] is None
+    assert bad_lang.status_code == 422
+
+
+def test_ai_plagiarism_response_schema_keeps_input_note_optional() -> None:
+    """Pydantic v2 JSON schema marks input_note as optional for additive compatibility."""
+    from src.api.main import AiPlagiarismPredictResponse
+
+    schema = AiPlagiarismPredictResponse.model_json_schema()
+    assert "input_note" in schema["properties"]
+    assert "input_note" not in schema.get("required", [])

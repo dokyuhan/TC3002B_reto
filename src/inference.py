@@ -34,11 +34,18 @@ from src.models.registry import (
     load_registered_model,
     validate_task_name,
 )
+from src.preprocessing.filters import inspect_java_single_unit
 from src.preprocessing.normalizer import normalize_source
 from src.preprocessing.parser import parse_to_state_sequence
-from src.vocabulary import DEFAULT_AST_STATES, NUM_STATES
+from src.vocabulary import DEFAULT_AST_STATES, NUM_STATES, STATE_TO_ID
 
 logger = logging.getLogger(__name__)
+
+MIN_AI_AST_STATES = 5
+TOP_LEVEL_TYPE_INPUT_NOTE = (
+    "This input declares a top level type. The model was trained on single methods, "
+    "so the estimate is less reliable. Paste a single method for better accuracy."
+)
 
 
 class ModelNotLoadedError(RuntimeError):
@@ -155,6 +162,8 @@ class AiPlagiarismAnalysis:
     parse_warnings: bool
     state_names: list[str]
     transition_matrix: list[list[float]]
+    operating_mode: Literal["balanced", "low_fpr"] = "balanced"
+    input_note: str | None = None
 
 
 def resolve_model_dir() -> Path:
@@ -174,12 +183,72 @@ def resolve_model_dir() -> Path:
     return repo_models
 
 
-def _resolve_task_dir(model_dir: Path, task: str) -> Path:
+def _resolve_task_dir(
+    model_dir: Path,
+    task: str,
+    *,
+    require_matching_fallback_task: bool = False,
+) -> Path | None:
     """Resolve `<model_dir>/<task>` when present, otherwise fall back to `<model_dir>`."""
     nested = model_dir / task
     if (nested / MANIFEST_FILENAME).is_file():
         return nested
+
+    fallback_manifest = model_dir / MANIFEST_FILENAME
+    if not require_matching_fallback_task:
+        return model_dir
+    if not fallback_manifest.is_file():
+        return None
+    try:
+        raw = json.loads(fallback_manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("task") != task:
+        return None
     return model_dir
+
+
+def _load_registered_models(
+    task_dir: Path,
+    task: str,
+    models_map: dict[object, object],
+    default_model: str,
+    num_states: int,
+    loader_fn: object,
+) -> dict[str, object] | None:
+    """Load registered models for a task, failing closed if `default_model` fails."""
+    loaded_models: dict[str, object] = {}
+    for model_id, metadata_filename in models_map.items():
+        try:
+            loaded = loader_fn(
+                model_dir=task_dir,
+                model_id=str(model_id),
+                metadata_filename=str(metadata_filename),
+                expected_num_states=num_states,
+            )
+        except Exception as exc:
+            if model_id == default_model:
+                logger.warning(
+                    "Default %s model '%s' failed to load from %s: %s. Failing closed.",
+                    task,
+                    model_id,
+                    task_dir,
+                    exc,
+                )
+                return None
+            logger.warning(
+                "Optional %s model '%s' failed to load from %s: %s. Omitting from registry.",
+                task,
+                model_id,
+                task_dir,
+                exc,
+            )
+            continue
+        loaded_models[loaded.model_id] = loaded
+
+    if default_model not in loaded_models:
+        return None
+    return loaded_models
 
 
 def _parse_manifest_header(
@@ -262,39 +331,20 @@ def load_model_bundle(model_dir: Path) -> ModelBundle:
         logger.warning("Loaded TF IDF artifact from %s is not TfidfCosineBaseline.", tfidf_path)
         return ModelBundle(model_loaded=False)
 
-    loaded_models: dict[str, LoadedModel] = {}
-    for model_id, metadata_filename in models_map.items():
-        try:
-            loaded = load_registered_model(
-                model_dir=task_dir,
-                model_id=str(model_id),
-                metadata_filename=str(metadata_filename),
-                expected_num_states=num_states,
-            )
-        except Exception as exc:
-            if model_id == default_model:
-                logger.warning(
-                    "Default pairwise model '%s' failed to load from %s: %s. Failing closed.",
-                    model_id,
-                    task_dir,
-                    exc,
-                )
-                return ModelBundle(model_loaded=False)
-            logger.warning(
-                "Optional pairwise model '%s' failed to load from %s: %s. Omitting from registry.",
-                model_id,
-                task_dir,
-                exc,
-            )
-            continue
-        loaded_models[loaded.model_id] = loaded
-
-    if default_model not in loaded_models:
+    loaded_models = _load_registered_models(
+        task_dir=task_dir,
+        task=TASK_PAIRWISE_PLAGIARISM,
+        models_map=models_map,
+        default_model=default_model,
+        num_states=num_states,
+        loader_fn=load_registered_model,
+    )
+    if loaded_models is None:
         return ModelBundle(model_loaded=False)
 
     return ModelBundle(
         model_loaded=True,
-        models=loaded_models,
+        models=loaded_models,  # type: ignore[arg-type]
         default_model=default_model,
         tfidf_baseline=tfidf_baseline,
         diagnostic_smoothing_alpha=diagnostic_alpha,
@@ -304,18 +354,12 @@ def load_model_bundle(model_dir: Path) -> ModelBundle:
 
 def load_ai_plagiarism_bundle(model_dir: Path) -> AiPlagiarismBundle:
     """Load `ai_plagiarism` models from `<model_dir>/ai_plagiarism` without crashing startup."""
-    nested = model_dir / TASK_AI_PLAGIARISM
-    if (nested / MANIFEST_FILENAME).is_file():
-        task_dir = nested
-    elif (model_dir / MANIFEST_FILENAME).is_file():
-        try:
-            raw = json.loads((model_dir / MANIFEST_FILENAME).read_text(encoding="utf-8"))
-        except Exception:
-            return AiPlagiarismBundle(model_loaded=False)
-        if not isinstance(raw, dict) or raw.get("task") != TASK_AI_PLAGIARISM:
-            return AiPlagiarismBundle(model_loaded=False)
-        task_dir = model_dir
-    else:
+    task_dir = _resolve_task_dir(
+        model_dir,
+        TASK_AI_PLAGIARISM,
+        require_matching_fallback_task=True,
+    )
+    if task_dir is None:
         return AiPlagiarismBundle(model_loaded=False)
 
     try:
@@ -343,39 +387,20 @@ def load_ai_plagiarism_bundle(model_dir: Path) -> AiPlagiarismBundle:
         logger.warning("Failed to parse ai_plagiarism manifest in %s: %s", task_dir, exc)
         return AiPlagiarismBundle(model_loaded=False)
 
-    loaded_models: dict[str, LoadedAiPlagiarismModel] = {}
-    for model_id, metadata_filename in models_map.items():
-        try:
-            loaded = load_registered_ai_plagiarism_model(
-                model_dir=task_dir,
-                model_id=str(model_id),
-                metadata_filename=str(metadata_filename),
-                expected_num_states=num_states,
-            )
-        except Exception as exc:
-            if model_id == default_model:
-                logger.warning(
-                    "Default ai_plagiarism model '%s' failed to load from %s: %s. Failing closed.",
-                    model_id,
-                    task_dir,
-                    exc,
-                )
-                return AiPlagiarismBundle(model_loaded=False)
-            logger.warning(
-                "Optional ai_plagiarism model '%s' failed to load from %s: %s. Omitting.",
-                model_id,
-                task_dir,
-                exc,
-            )
-            continue
-        loaded_models[loaded.model_id] = loaded
-
-    if default_model not in loaded_models:
+    loaded_models = _load_registered_models(
+        task_dir=task_dir,
+        task=TASK_AI_PLAGIARISM,
+        models_map=models_map,
+        default_model=default_model,
+        num_states=num_states,
+        loader_fn=load_registered_ai_plagiarism_model,
+    )
+    if loaded_models is None:
         return AiPlagiarismBundle(model_loaded=False)
 
     return AiPlagiarismBundle(
         model_loaded=True,
-        models=loaded_models,
+        models=loaded_models,  # type: ignore[arg-type]
         default_model=default_model,
         diagnostic_smoothing_alpha=diagnostic_alpha,
         num_states=num_states,
@@ -561,14 +586,44 @@ def analyze_ai_plagiarism(
             f"Calibrated languages: {calibrated}."
         )
 
-    diag_res = parse_to_state_sequence(code, language=language, strip_boilerplate=True)
+    input_note: str | None = None
+    parsed_source = code
+    if language == "java":
+        inspection = inspect_java_single_unit(code)
+        if inspection.has_empty_body:
+            raise InvalidInputError(
+                "The method body has no statements. Paste a method with code inside it."
+            )
+        if inspection.callable_count == 0:
+            raise InvalidInputError(
+                "No method found. The model was trained on whole methods, so paste a complete method."
+            )
+        if inspection.should_wrap_in_class:
+            parsed_source = f"class W {{\n{code}\n}}"
+        if inspection.declares_top_level_type:
+            input_note = TOP_LEVEL_TYPE_INPUT_NOTE
+
+    diag_res = parse_to_state_sequence(parsed_source, language=language, strip_boilerplate=True)
     if loaded.strip_boilerplate:
         res = diag_res
     else:
-        res = parse_to_state_sequence(code, language=language, strip_boilerplate=False)
+        res = parse_to_state_sequence(parsed_source, language=language, strip_boilerplate=False)
 
-    if len(diag_res.states) < 2 or len(res.states) < 2:
-        raise InvalidInputError("Insufficient valid AST states for Markov transition analysis")
+    if len(res.states) < MIN_AI_AST_STATES:
+        raise InvalidInputError(
+            f"Insufficient valid AST states (found {len(res.states)}, need at least {MIN_AI_AST_STATES}). "
+            "Paste a complete method."
+        )
+    if len(diag_res.states) < 2:
+        raise InvalidInputError(
+            f"Insufficient non boilerplate AST states (found {len(diag_res.states)}, need at least 2). "
+            "Paste a complete method."
+        )
+
+    if language == "java" and STATE_TO_ID["FUNCTION"] not in res.states:
+        raise InvalidInputError(
+            "No method found. The model was trained on whole methods, so paste a complete method."
+        )
 
     diag_matrix = sequence_to_transition_matrix(
         diag_res.states,
@@ -599,7 +654,7 @@ def analyze_ai_plagiarism(
         )
 
     norm_code = normalize_source(
-        code,
+        parsed_source,
         language=language,
         strip_boilerplate=loaded.strip_boilerplate,
     )
@@ -629,4 +684,6 @@ def analyze_ai_plagiarism(
         parse_warnings=bool(res.has_error),
         state_names=list(DEFAULT_AST_STATES[: bundle.num_states]),
         transition_matrix=[[float(val) for val in row] for row in diag_matrix.tolist()],
+        operating_mode=operating_mode,
+        input_note=input_note,
     )

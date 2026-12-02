@@ -1,8 +1,10 @@
 {
   "task": "ai_plagiarism",
   "schema_version": 2,
-  "default_model": null,
+  "default_model": "cnn",
   "num_states": 12,
   "diagnostic_smoothing_alpha": 0.01,
-  "models": {}
+  "models": {
+    "cnn": "cnn_metadata.json"
+  }
 }

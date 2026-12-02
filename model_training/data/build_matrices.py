@@ -1,11 +1,8 @@
-"""Build 3 channel unsmoothed Markov tensors for CNN training and evaluation.
-
-Each program sequence is mapped via `src.features.markov.sequence_to_transition_matrix`
-with `smoothing_alpha=0.0`. Channels are `[P_A, P_B, P_A - P_B]`.
-"""
+"""Build unsmoothed Markov tensors for pairwise (3 channel) and AI plagiarism (1 channel) CNNs."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +27,7 @@ def _matrices(tokens: np.ndarray, offsets: np.ndarray, n_states: int) -> np.ndar
 
 
 def build_split(npz: np.lib.npyio.NpzFile, split: str) -> dict[str, np.ndarray]:
-    """Build `X` `(N, 3, K, K)`, `y`, and `group` arrays for a single split."""
+    """Build pairwise `X` `(N, 3, K, K)`, `y`, and `group` arrays for a single split."""
     k = int(npz["num_states"])
     a = _matrices(npz[f"{split}_tokens_a"], npz[f"{split}_offsets_a"], k)
     b = _matrices(npz[f"{split}_tokens_b"], npz[f"{split}_offsets_b"], k)
@@ -41,20 +38,48 @@ def build_split(npz: np.lib.npyio.NpzFile, split: str) -> dict[str, np.ndarray]:
     }
 
 
-def convert(sequences_path: str | Path, out_dir: str | Path) -> dict[str, Path]:
-    """Convert a preprocessed `*_sequences.npz` archive into `train`, `val`, and `test` splits."""
+def build_single_split(npz: np.lib.npyio.NpzFile, split: str) -> dict[str, np.ndarray]:
+    """Build single function `X` `(N, 1, K, K)`, `y`, `group`, and optional `source` arrays."""
+    k = int(npz["num_states"])
+    mats = _matrices(npz[f"{split}_tokens"], npz[f"{split}_offsets"], k)
+    out: dict[str, np.ndarray] = {
+        "X": mats[:, np.newaxis, :, :],
+        "y": npz[f"{split}_y"].astype(np.int64),
+        "group": npz[f"{split}_group_ids"],
+    }
+    if f"{split}_sources" in npz.files:
+        out["source"] = npz[f"{split}_sources"]
+    return out
+
+
+def _convert_splits(
+    sequences_path: str | Path,
+    out_dir: str | Path,
+    required_key_suffix: str,
+    builder: Callable[[np.lib.npyio.NpzFile, str], dict[str, np.ndarray]],
+) -> dict[str, Path]:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths: dict[str, Path] = {}
     with np.load(sequences_path) as npz:
         for split in SPLITS:
-            if f"{split}_tokens_a" not in npz.files:
+            if f"{split}_{required_key_suffix}" not in npz.files:
                 raise KeyError(
                     f"{sequences_path} is missing split '{split}' (found {npz.files[:6]}...)"
                 )
             paths[split] = out_dir / f"{split}.npz"
-            np.savez(paths[split], **build_split(npz, split))
+            np.savez(paths[split], **builder(npz, split))
     return paths
+
+
+def convert(sequences_path: str | Path, out_dir: str | Path) -> dict[str, Path]:
+    """Convert a pairwise `*_sequences.npz` archive into `train`, `val`, and `test` splits."""
+    return _convert_splits(sequences_path, out_dir, "tokens_a", build_split)
+
+
+def convert_single_file(sequences_path: str | Path, out_dir: str | Path) -> dict[str, Path]:
+    """Convert a single function `*_sequences.npz` archive into `train`, `val`, and `test` splits."""
+    return _convert_splits(sequences_path, out_dir, "tokens", build_single_split)
 
 
 def convert_diagnostic(sequences_path: str | Path, out_path: str | Path) -> Path:

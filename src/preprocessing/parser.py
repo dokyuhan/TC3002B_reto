@@ -117,6 +117,8 @@ NODE_TYPE_TO_STATE: dict[str, str] = {
     "enum_declaration": "CLASS",
     "enum_constant": "CLASS",
     "record_declaration": "CLASS",
+    "annotation_type_declaration": "CLASS",
+    "module_declaration": "CLASS",
     "class_definition": "CLASS",
     "class_specifier": "CLASS",
     "struct_specifier": "CLASS",

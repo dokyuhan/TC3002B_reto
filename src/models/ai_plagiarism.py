@@ -9,11 +9,15 @@ from typing import Protocol
 
 import numpy as np
 
+from src.features.markov import sequence_to_transition_matrix
+from src.models.cnn_numpy import NumpyCnnClassifier
 from src.models.registry import (
     DIAGNOSTIC_SMOOTHING_ALPHA,
     TASK_AI_PLAGIARISM,
+    LoadedModelBase,
     ModelSpec,
-    load_model_spec,
+    load_validated_model_spec,
+    validate_cnn_scorer_args,
 )
 
 
@@ -37,55 +41,42 @@ class AiPlagiarismScorer(Protocol):
 
 
 @dataclass(frozen=True)
-class LoadedAiPlagiarismModel:
+class LoadedAiPlagiarismModel(LoadedModelBase):
     """Loaded single file AI plagiarism scorer composed with its validated `ModelSpec`."""
 
-    spec: ModelSpec
     scorer: AiPlagiarismScorer
 
-    @property
-    def model_id(self) -> str:
-        return self.spec.model_id
 
-    @property
-    def task(self) -> str:
-        return self.spec.task
+class CnnAiPlagiarismScorer:
+    """Adapter exposing a 1 channel `NumpyCnnClassifier` through `AiPlagiarismScorer`."""
 
-    @property
-    def kind(self) -> str:
-        return self.spec.kind
+    def __init__(
+        self,
+        classifier: NumpyCnnClassifier,
+        num_states: int,
+        smoothing_alpha: float = 0.0,
+    ) -> None:
+        self.smoothing_alpha = validate_cnn_scorer_args(
+            classifier,
+            expected_in_channels=1,
+            num_states=num_states,
+            smoothing_alpha=smoothing_alpha,
+            task_label="AI plagiarism CNN",
+        )
+        self.classifier = classifier
+        self.num_states = int(num_states)
 
-    @property
-    def display_name(self) -> str:
-        return self.spec.display_name
-
-    @property
-    def model_version(self) -> str:
-        return self.spec.model_version
-
-    @property
-    def threshold(self) -> float:
-        return self.spec.threshold
-
-    @property
-    def threshold_low_fpr(self) -> float:
-        return self.spec.threshold_low_fpr
-
-    @property
-    def smoothing_alpha(self) -> float:
-        return self.spec.smoothing_alpha
-
-    @property
-    def num_states(self) -> int:
-        return self.spec.num_states
-
-    @property
-    def strip_boilerplate(self) -> bool:
-        return self.spec.strip_boilerplate
-
-    @property
-    def supported_languages(self) -> tuple[str, ...]:
-        return self.spec.supported_languages
+    def predict_proba(self, features: SingleFileFeatures) -> float:
+        """Score a single code unit using its configured Markov transition matrix."""
+        if abs(self.smoothing_alpha - features.diagnostic_smoothing_alpha) < 1e-12:
+            matrix = features.transition_matrix
+        else:
+            matrix = sequence_to_transition_matrix(
+                features.states,
+                num_states=self.num_states,
+                smoothing_alpha=self.smoothing_alpha,
+            )
+        return float(self.classifier.predict_one(matrix))
 
 
 AiPlagiarismScorerLoader = Callable[[Path, ModelSpec], AiPlagiarismScorer]
@@ -95,6 +86,18 @@ _AI_PLAGIARISM_LOADERS: dict[str, AiPlagiarismScorerLoader] = {}
 def register_ai_plagiarism_loader(kind: str, loader: AiPlagiarismScorerLoader) -> None:
     """Register a loader function for a single file `ai_plagiarism` model kind."""
     _AI_PLAGIARISM_LOADERS[str(kind).strip().lower()] = loader
+
+
+def _load_cnn_ai_plagiarism_scorer(artifact_path: Path, spec: ModelSpec) -> AiPlagiarismScorer:
+    classifier = NumpyCnnClassifier.load(artifact_path, expected_in_channels=1)
+    return CnnAiPlagiarismScorer(
+        classifier=classifier,
+        num_states=spec.num_states,
+        smoothing_alpha=spec.smoothing_alpha,
+    )
+
+
+register_ai_plagiarism_loader("cnn", _load_cnn_ai_plagiarism_scorer)
 
 
 def load_ai_plagiarism_scorer(model_dir: Path, spec: ModelSpec) -> AiPlagiarismScorer:
@@ -123,20 +126,12 @@ def load_registered_ai_plagiarism_model(
     expected_num_states: int,
 ) -> LoadedAiPlagiarismModel:
     """Load metadata and artifact for one registered `ai_plagiarism` model."""
-    metadata_path = model_dir / metadata_filename
-    if not metadata_path.is_file():
-        raise FileNotFoundError(f"Missing metadata file {metadata_path} for model '{model_id}'")
-
-    spec = load_model_spec(
+    spec = load_validated_model_spec(
+        model_dir=model_dir,
         model_id=model_id,
-        metadata_path=metadata_path,
+        metadata_filename=metadata_filename,
         expected_task=TASK_AI_PLAGIARISM,
+        expected_num_states=expected_num_states,
     )
-    if spec.num_states != expected_num_states:
-        raise ValueError(
-            f"Model '{model_id}' num_states ({spec.num_states}) does not match "
-            f"manifest num_states ({expected_num_states})"
-        )
-
     scorer = load_ai_plagiarism_scorer(model_dir=model_dir, spec=spec)
     return LoadedAiPlagiarismModel(spec=spec, scorer=scorer)

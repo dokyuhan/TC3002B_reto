@@ -112,6 +112,8 @@ class AiPlagiarismPredictResponse(BaseModel):
     parse_warnings: bool
     state_names: list[str]
     transition_matrix: list[list[float]]
+    operating_mode: Literal["balanced", "low_fpr"] = "balanced"
+    input_note: str | None = None
 
 
 @asynccontextmanager

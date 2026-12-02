@@ -17,11 +17,12 @@ flowchart TD
         PM3 --> PR
     end
 
-    subgraph AiPlagiarism["Task: ai_plagiarism (1 File)"]
-        D1 --> AI1["Single File 12x12 Markov Matrix"]
-        B1 --> AI2["Normalized Single File Source"]
-        AI1 --> AIR["models/ai_plagiarism/manifest.json"]
-        AI2 --> AIR
+    subgraph AiPlagiarism["Task: ai_plagiarism (1 Function)"]
+        A1 --> AF1["Java Single Method AST Filter (class W wrap / input_note)"]
+        AF1 --> C1
+        D1 --> AI1["Unsmoothed 12x12 Markov Matrix (alpha 0.0)"]
+        AI1 --> AIM1["NumPy AI Code CNN (Default)"]
+        AIM1 --> AIR["models/ai_plagiarism/manifest.json"]
     end
 
     subgraph ServiceLayer["Presentation"]

@@ -234,3 +234,39 @@ def test_real_exported_model_serves_predictions(monkeypatch: pytest.MonkeyPatch)
         body = client.post("/predict", json={"code_a": JAVA_A, "code_b": JAVA_B}).json()
     assert health["model_loaded"] is True
     assert 0.0 <= body["plagiarism_probability"] <= 1.0
+
+
+def _random_single_channel_weights(seed: int = 7) -> dict[str, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    shapes = {
+        "conv1_w": (16, 1, 3, 3), "conv1_b": (16,),
+        "conv2_w": (32, 16, 3, 3), "conv2_b": (32,),
+        "fc1_w": (64, 32 * 4 * 4), "fc1_b": (64,),
+        "fc2_w": (1, 64), "fc2_b": (1,),
+    }
+    return {k: rng.normal(0.0, 0.1, size=s).astype(np.float32) for k, s in shapes.items()}
+
+
+def test_single_channel_cnn_predict_matrices_empty_batch_and_channel_guards() -> None:
+    """1 channel CNN supports predict_matrices/predict_one and guards against cross task calls."""
+    single_clf = NumpyCnnClassifier(_random_single_channel_weights(), n_states=K, expected_in_channels=1)
+    mats = _random_matrices(4, 11)
+    probs = single_clf.predict_matrices(mats)
+    assert probs.shape == (4,)
+    assert np.all((probs >= 0.0) & (probs <= 1.0))
+    assert single_clf.predict_one(mats[0]) == pytest.approx(float(probs[0]), abs=1e-6)
+
+    empty_m = np.empty((0, K, K), dtype=np.float32)
+    assert single_clf.predict_matrices(empty_m).shape == (0,)
+
+    extreme = np.full((1, K, K), -1e4, dtype=np.float32)
+    extreme_probs = single_clf.predict_matrices(extreme)
+    assert np.isfinite(extreme_probs).all()
+    assert 0.0 <= float(extreme_probs[0]) <= 1.0
+
+    with pytest.raises(ValueError, match="3-channel"):
+        single_clf.predict_pairs(mats, mats)
+
+    pair_clf = NumpyCnnClassifier(_random_weights(), n_states=K, expected_in_channels=3)
+    with pytest.raises(ValueError, match="1-channel"):
+        pair_clf.predict_matrices(mats)

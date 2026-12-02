@@ -37,11 +37,38 @@ def validate_task_name(task: str) -> str:
     return normalized
 
 
-def _validate_non_negative_finite(name: str, value: float) -> float:
+def validate_non_negative_finite(name: str, value: float) -> float:
+    """Validate that `value` is a finite float >= 0.0."""
     val = float(value)
     if not math.isfinite(val) or val < 0.0:
         raise ValueError(f"{name} must be finite and >= 0.0, got {value}")
     return val
+
+
+def validate_cnn_scorer_args(
+    classifier: NumpyCnnClassifier,
+    *,
+    expected_in_channels: int,
+    num_states: int,
+    smoothing_alpha: float,
+    task_label: str,
+) -> float:
+    """Validate shared NumPy CNN scorer invariants and return validated `smoothing_alpha`."""
+    if not isinstance(classifier, NumpyCnnClassifier):
+        raise TypeError(f"Expected NumpyCnnClassifier, got {type(classifier).__name__}")
+    if classifier.in_channels != expected_in_channels:
+        raise ValueError(
+            f"{task_label} expects {expected_in_channels} input channel(s), "
+            f"got {classifier.in_channels}"
+        )
+    if classifier.n_states != num_states:
+        raise ValueError(
+            f"CNN n_states mismatch: artifact has {classifier.n_states}, expected {num_states}"
+        )
+    return validate_non_negative_finite("smoothing_alpha", smoothing_alpha)
+
+
+_validate_non_negative_finite = validate_non_negative_finite
 
 
 def _validate_probability_threshold(name: str, value: float) -> float:
@@ -135,15 +162,15 @@ class CnnPairwiseScorer:
         num_states: int,
         smoothing_alpha: float = 0.0,
     ) -> None:
-        if not isinstance(classifier, NumpyCnnClassifier):
-            raise TypeError(f"Expected NumpyCnnClassifier, got {type(classifier).__name__}")
-        if classifier.n_states != num_states:
-            raise ValueError(
-                f"CNN n_states mismatch: artifact has {classifier.n_states}, expected {num_states}"
-            )
+        self.smoothing_alpha = validate_cnn_scorer_args(
+            classifier,
+            expected_in_channels=3,
+            num_states=num_states,
+            smoothing_alpha=smoothing_alpha,
+            task_label="Pairwise CNN",
+        )
         self.classifier = classifier
         self.num_states = int(num_states)
-        self.smoothing_alpha = _validate_non_negative_finite("smoothing_alpha", smoothing_alpha)
 
     def predict_pair_proba(self, features: PairFeatures) -> float:
         """Score a code pair using model specific transition matrices and signed differences."""
@@ -179,11 +206,10 @@ class ModelSpec:
 
 
 @dataclass(frozen=True)
-class LoadedModel:
-    """Loaded pairwise scorer composed with its validated `ModelSpec`."""
+class LoadedModelBase:
+    """Base container exposing validated `ModelSpec` attributes on loaded scorers."""
 
     spec: ModelSpec
-    scorer: PairwiseScorer
 
     @property
     def model_id(self) -> str:
@@ -228,6 +254,13 @@ class LoadedModel:
     @property
     def supported_languages(self) -> tuple[str, ...]:
         return self.spec.supported_languages
+
+
+@dataclass(frozen=True)
+class LoadedModel(LoadedModelBase):
+    """Loaded pairwise scorer composed with its validated `ModelSpec`."""
+
+    scorer: PairwiseScorer
 
 
 def load_model_spec(
@@ -316,7 +349,7 @@ def load_scorer(model_dir: Path, spec: ModelSpec) -> PairwiseScorer:
         )
 
     if spec.kind == "cnn":
-        classifier = NumpyCnnClassifier.load(artifact_path)
+        classifier = NumpyCnnClassifier.load(artifact_path, expected_in_channels=3)
         return CnnPairwiseScorer(
             classifier=classifier,
             num_states=spec.num_states,
@@ -326,13 +359,15 @@ def load_scorer(model_dir: Path, spec: ModelSpec) -> PairwiseScorer:
     raise ValueError(f"Unsupported pairwise model kind '{spec.kind}' for model '{spec.model_id}'")
 
 
-def load_registered_model(
+def load_validated_model_spec(
     model_dir: Path,
     model_id: str,
     metadata_filename: str,
+    *,
+    expected_task: str,
     expected_num_states: int,
-) -> LoadedModel:
-    """Load metadata and artifact for one registered `pairwise_plagiarism` model."""
+) -> ModelSpec:
+    """Load a per model metadata file and assert task and `num_states` invariants."""
     metadata_path = model_dir / metadata_filename
     if not metadata_path.is_file():
         raise FileNotFoundError(f"Missing metadata file {metadata_path} for model '{model_id}'")
@@ -340,14 +375,30 @@ def load_registered_model(
     spec = load_model_spec(
         model_id=model_id,
         metadata_path=metadata_path,
-        expected_task=TASK_PAIRWISE_PLAGIARISM,
+        expected_task=expected_task,
     )
     if spec.num_states != expected_num_states:
         raise ValueError(
             f"Model '{model_id}' num_states ({spec.num_states}) does not match "
             f"manifest num_states ({expected_num_states})"
         )
+    return spec
 
+
+def load_registered_model(
+    model_dir: Path,
+    model_id: str,
+    metadata_filename: str,
+    expected_num_states: int,
+) -> LoadedModel:
+    """Load metadata and artifact for one registered `pairwise_plagiarism` model."""
+    spec = load_validated_model_spec(
+        model_dir=model_dir,
+        model_id=model_id,
+        metadata_filename=metadata_filename,
+        expected_task=TASK_PAIRWISE_PLAGIARISM,
+        expected_num_states=expected_num_states,
+    )
     scorer = load_scorer(model_dir=model_dir, spec=spec)
     return LoadedModel(spec=spec, scorer=scorer)
 

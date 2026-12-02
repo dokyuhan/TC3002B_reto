@@ -42,15 +42,16 @@ class Predictor:
         self,
         X: np.ndarray | torch.Tensor,
         batch_size: int = 256,
-        symmetric: bool = True,
+        symmetric: bool | None = None,
     ) -> np.ndarray:
-        """Return positive class probabilities of shape `(N,)`, symmetrized by default."""
+        """Return positive class probabilities of shape `(N,)` (symmetrized by default for 3 channels)."""
         arr = self._prepare(X)
         if len(arr) == 0:
             return np.empty((0,), dtype=np.float64)
 
+        use_symmetric = (self.config["in_channels"] == 3) if symmetric is None else symmetric
         probs_ab = self._predict_raw_proba(arr, batch_size=batch_size)
-        if not symmetric:
+        if not use_symmetric:
             return probs_ab
 
         probs_ba = self._predict_raw_proba(_swap_pair_channels(arr), batch_size=batch_size)
@@ -60,7 +61,7 @@ class Predictor:
         self,
         X: np.ndarray | torch.Tensor,
         batch_size: int = 256,
-        symmetric: bool = True,
+        symmetric: bool | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return `(probabilities, binary_labels)` at `self.threshold`."""
         probs = self.predict_proba(X, batch_size=batch_size, symmetric=symmetric)
@@ -72,8 +73,13 @@ class Predictor:
         arr = np.asarray(X, dtype=np.float32)
         if arr.ndim == 3:
             arr = arr[None]
-        validate_features(arr)
-        expected = (self.config["in_channels"], self.config["n_states"], self.config["n_states"])
+        in_channels = int(self.config["in_channels"])
+        validate_features(
+            arr,
+            expected_channels=in_channels,
+            n_matrix_channels=1 if in_channels == 1 else 2,
+        )
+        expected = (in_channels, self.config["n_states"], self.config["n_states"])
         if arr.shape[1:] != expected:
             raise ValueError(f"Input shape {arr.shape[1:]} does not match model {expected}")
         return arr
@@ -92,7 +98,7 @@ def predict(
     checkpoint_path: str | Path,
     device: str = "auto",
     threshold: float | None = None,
-    symmetric: bool = True,
+    symmetric: bool | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Load checkpoint and return `(probabilities, binary_labels)` in one call."""
     return Predictor(checkpoint_path, device, threshold).predict(X, symmetric=symmetric)

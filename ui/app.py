@@ -23,9 +23,9 @@ import streamlit.components.v1 as components
 matplotlib.use("Agg")
 
 try:
-    from ui.samples import DEMO_SAMPLES
+    from ui.samples import AI_DEMO_SAMPLES, DEMO_SAMPLES
 except ImportError:
-    from samples import DEMO_SAMPLES
+    from samples import AI_DEMO_SAMPLES, DEMO_SAMPLES
 
 API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
 HEALTH_TIMEOUT_S = 2.5
@@ -34,6 +34,10 @@ MODE_PAIRWISE_PLAGIARISM = "Pairwise Plagiarism"
 MODE_AI_PLAGIARISM = "AI Plagiarism"
 UPLOAD_SOURCE_LABEL = "Upload Input"
 MANUAL_SOURCE_LABEL = "Manual Input"
+AI_TRIAGE_DISCLAIMER = (
+    "Statistical signal based only on AST structural transitions (comments and formatting are ignored). "
+    "Use for human review triage only, never as standalone proof of authorship."
+)
 
 DIFF2HTML_CSS_URL = (
     "https://cdn.jsdelivr.net/npm/diff2html@3.4.51/bundles/css/diff2html.min.css"
@@ -462,13 +466,54 @@ def _init_session_state() -> None:
         st.session_state["code_inputs_expanded"] = False
     if "code_inputs_epoch" not in st.session_state:
         st.session_state["code_inputs_epoch"] = 0
+    if "ai_source_selector" not in st.session_state:
+        st.session_state["ai_source_selector"] = UPLOAD_SOURCE_LABEL
+    if "ai_plagiarism_code" not in st.session_state:
+        st.session_state["ai_plagiarism_code"] = ""
+    if "ai_baseline_hash" not in st.session_state:
+        st.session_state["ai_baseline_hash"] = _content_hash("")
+    if "ai_last_upload" not in st.session_state:
+        st.session_state["ai_last_upload"] = None
+    if "ai_last_result" not in st.session_state:
+        st.session_state["ai_last_result"] = None
+    if "ai_last_predict_key" not in st.session_state:
+        st.session_state["ai_last_predict_key"] = None
+    if "ai_cached_heatmap_png" not in st.session_state:
+        st.session_state["ai_cached_heatmap_png"] = None
+    if "ai_last_error" not in st.session_state:
+        st.session_state["ai_last_error"] = None
+    if "ai_code_inputs_expanded" not in st.session_state:
+        st.session_state["ai_code_inputs_expanded"] = False
+    if "ai_code_inputs_epoch" not in st.session_state:
+        st.session_state["ai_code_inputs_epoch"] = 0
+
+
+def _bump_inputs_expander(expanded_key: str, epoch_key: str, expanded: bool) -> None:
+    """Update an expander's open flag and increment its epoch so Streamlit re-applies it."""
+    st.session_state[expanded_key] = expanded
+    st.session_state[epoch_key] = int(st.session_state.get(epoch_key, 0)) + 1
+
+
+def _sync_manual_on_edit(
+    source_key: str,
+    code_baseline_pairs: list[tuple[str, str]],
+) -> None:
+    """Switch a mode's Source selector to Manual Input once edited text diverges."""
+    if st.session_state[source_key] == MANUAL_SOURCE_LABEL:
+        return
+    if any(
+        _content_hash(st.session_state[code_key]) != st.session_state[hash_key]
+        for code_key, hash_key in code_baseline_pairs
+    ):
+        st.session_state[source_key] = MANUAL_SOURCE_LABEL
+        for _, hash_key in code_baseline_pairs:
+            st.session_state[hash_key] = None
 
 
 def _on_source_change() -> None:
     """Sync Code A and Code B when the user changes the Source selector."""
     selected = st.session_state["source_selector"]
-    st.session_state["code_inputs_expanded"] = selected == MANUAL_SOURCE_LABEL
-    st.session_state["code_inputs_epoch"] = int(st.session_state.get("code_inputs_epoch", 0)) + 1
+    _bump_inputs_expander("code_inputs_expanded", "code_inputs_epoch", selected == MANUAL_SOURCE_LABEL)
     if selected in DEMO_SAMPLES:
         sample = DEMO_SAMPLES[selected]
         st.session_state["code_a"] = sample["code_a"]
@@ -486,18 +531,38 @@ def _on_source_change() -> None:
 
 def _on_code_edit() -> None:
     """Switch Source to Manual Input when edited text diverges from loaded content."""
-    if st.session_state["source_selector"] == MANUAL_SOURCE_LABEL:
-        return
+    _sync_manual_on_edit(
+        "source_selector",
+        [("code_a", "baseline_hash_a"), ("code_b", "baseline_hash_b")],
+    )
 
-    current_hash_a = _content_hash(st.session_state["code_a"])
-    current_hash_b = _content_hash(st.session_state["code_b"])
-    if (
-        current_hash_a != st.session_state["baseline_hash_a"]
-        or current_hash_b != st.session_state["baseline_hash_b"]
-    ):
-        st.session_state["source_selector"] = MANUAL_SOURCE_LABEL
-        st.session_state["baseline_hash_a"] = None
-        st.session_state["baseline_hash_b"] = None
+
+def _on_ai_source_change() -> None:
+    """Sync single file AI code input when the user changes the AI Source selector."""
+    selected = st.session_state["ai_source_selector"]
+    _bump_inputs_expander(
+        "ai_code_inputs_expanded",
+        "ai_code_inputs_epoch",
+        selected == MANUAL_SOURCE_LABEL,
+    )
+    if selected in AI_DEMO_SAMPLES:
+        sample_code = AI_DEMO_SAMPLES[selected]["code"]
+        st.session_state["ai_plagiarism_code"] = sample_code
+        st.session_state["ai_baseline_hash"] = _content_hash(sample_code)
+    elif selected == UPLOAD_SOURCE_LABEL:
+        st.session_state["ai_baseline_hash"] = _content_hash(
+            st.session_state["ai_plagiarism_code"]
+        )
+    else:
+        st.session_state["ai_baseline_hash"] = None
+
+
+def _on_ai_code_edit() -> None:
+    """Switch AI Source to Manual Input when edited text diverges from loaded content."""
+    _sync_manual_on_edit(
+        "ai_source_selector",
+        [("ai_plagiarism_code", "ai_baseline_hash")],
+    )
 
 
 def _classify_health(
@@ -579,6 +644,103 @@ def _extract_model_inventory(
     return model_by_id, model_labels, model_ids
 
 
+def _format_language_label(lang: str) -> str:
+    """Format a language code for sidebar display."""
+    return lang.upper() if lang == "cpp" else lang.title()
+
+
+def _handle_uploaded_file(
+    label: str,
+    uploader_key: str,
+    code_key: str,
+    baseline_hash_key: str,
+    last_upload_key: str,
+) -> None:
+    """Render a Java file uploader and update session state when a new file arrives."""
+    uploaded = st.file_uploader(label, type=["java"], key=uploader_key)
+    if uploaded is None:
+        return
+    upload_token = f"{uploaded.name}:{uploaded.size}"
+    if upload_token != st.session_state[last_upload_key]:
+        decoded = uploaded.getvalue().decode("utf-8", errors="replace")
+        st.session_state[code_key] = decoded
+        st.session_state[baseline_hash_key] = _content_hash(decoded)
+        st.session_state[last_upload_key] = upload_token
+
+
+def _render_model_and_language_controls(
+    task_health: dict[str, Any],
+    *,
+    model_key: str,
+    language_key: str,
+    model_help: str,
+    disabled_model_label: str,
+    fallback_languages: list[str] | None = None,
+    require_model_loaded: bool = False,
+) -> tuple[str | None, str, bool]:
+    """Render Model and Language selectboxes for a task; return (model_id, language, ready)."""
+    model_by_id, model_labels, model_ids = _extract_model_inventory(task_health)
+    has_models = bool(model_ids) and (
+        bool(task_health.get("model_loaded")) if require_model_loaded else True
+    )
+    selected_model_id: str | None = None
+
+    if has_models:
+        current_model = st.session_state.get(model_key)
+        if current_model not in model_ids:
+            st.session_state[model_key] = model_ids[0]
+        selected_model_id = st.selectbox(
+            "Model",
+            options=model_ids,
+            key=model_key,
+            format_func=lambda mid: model_labels.get(mid, mid),
+            help=model_help,
+            filter_mode=None,
+            persist_state="session",
+        )
+    else:
+        st.selectbox(
+            "Model",
+            options=[disabled_model_label],
+            index=0,
+            disabled=True,
+            key=f"{model_key}_disabled",
+            help="Available models populate once the backend is ready.",
+            filter_mode=None,
+        )
+
+    if require_model_loaded and not has_models:
+        st.selectbox(
+            "Language",
+            options=["java"],
+            index=0,
+            disabled=True,
+            key=f"{language_key}_disabled",
+            format_func=_format_language_label,
+            filter_mode=None,
+        )
+        return None, "java", False
+
+    selected_meta = model_by_id.get(selected_model_id) if selected_model_id else None
+    supported_languages = (
+        selected_meta.get("supported_languages")
+        if isinstance(selected_meta, dict) and selected_meta.get("supported_languages")
+        else fallback_languages
+    ) or ["java"]
+    language_options = list(dict.fromkeys(supported_languages)) or ["java"]
+    language = st.selectbox(
+        "Language",
+        options=language_options,
+        index=0,
+        key=language_key,
+        format_func=_format_language_label,
+        help="Calibrated languages for the selected model.",
+        filter_mode=None,
+        persist_state="session",
+    )
+    return selected_model_id, language, has_models
+
+
 def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
     """Render sidebar API status, Detection Mode, and mode scoped controls."""
     health, health_error = fetch_backend_health(API_URL)
@@ -613,137 +775,64 @@ def _render_sidebar() -> tuple[str, str, str | None, bool, dict[str, Any]]:
             filter_mode=None,
         )
 
-        selected_model_id: str | None = None
-        language = "java"
-
         if detection_mode == MODE_PAIRWISE_PLAGIARISM:
-            model_by_id, model_labels, model_ids = _extract_model_inventory(pairwise_health)
-            if model_ids:
-                current_model = st.session_state.get("pairwise_model_selector")
-                if current_model not in model_ids:
-                    st.session_state["pairwise_model_selector"] = model_ids[0]
-                selected_model_id = st.selectbox(
-                    "Model",
-                    options=model_ids,
-                    key="pairwise_model_selector",
-                    format_func=lambda mid: model_labels.get(mid, mid),
-                    help="Select the pairwise plagiarism classifier used for scoring.",
-                    filter_mode=None,
-                )
-            else:
-                st.selectbox(
-                    "Model",
-                    options=["Default (waiting for API)"],
-                    index=0,
-                    disabled=True,
-                    help="Available models populate once the backend is ready.",
-                    filter_mode=None,
-                )
-
-            selected_meta = model_by_id.get(selected_model_id) if selected_model_id else None
-            supported_languages = (
-                selected_meta.get("supported_languages")
-                if isinstance(selected_meta, dict) and selected_meta.get("supported_languages")
-                else (health.get("supported_languages") if isinstance(health, dict) else None)
-            ) or ["java"]
-
-            language_options = list(dict.fromkeys(supported_languages)) or ["java"]
-            language = st.selectbox(
-                "Language",
-                options=language_options,
-                index=0,
-                key="pairwise_language_selector",
-                format_func=lambda lang: lang.upper() if lang == "cpp" else lang.title(),
-                help="Calibrated languages for the selected model.",
-                filter_mode=None,
+            selected_model_id, language, _ = _render_model_and_language_controls(
+                pairwise_health,
+                model_key="pairwise_model_selector",
+                language_key="pairwise_language_selector",
+                model_help="Select the pairwise plagiarism classifier used for scoring.",
+                disabled_model_label="Default (waiting for API)",
+                fallback_languages=(
+                    health.get("supported_languages") if isinstance(health, dict) else None
+                ),
             )
-
-            source_options = [
-                UPLOAD_SOURCE_LABEL,
-                MANUAL_SOURCE_LABEL,
-                *DEMO_SAMPLES.keys(),
-            ]
             selected_source = st.selectbox(
                 "Source",
-                options=source_options,
+                options=[UPLOAD_SOURCE_LABEL, MANUAL_SOURCE_LABEL, *DEMO_SAMPLES.keys()],
                 key="source_selector",
                 on_change=_on_source_change,
                 filter_mode=None,
+                persist_state="session",
             )
-
             if selected_source == UPLOAD_SOURCE_LABEL:
-                uploaded_a = st.file_uploader(
-                    "Upload Code A",
-                    type=["java"],
-                    key="uploader_a",
+                _handle_uploaded_file(
+                    "Upload Code A", "uploader_a", "code_a", "baseline_hash_a", "last_upload_a"
                 )
-                if uploaded_a is not None:
-                    upload_token_a = f"{uploaded_a.name}:{uploaded_a.size}"
-                    if upload_token_a != st.session_state["last_upload_a"]:
-                        decoded_a = uploaded_a.getvalue().decode("utf-8", errors="replace")
-                        st.session_state["code_a"] = decoded_a
-                        st.session_state["baseline_hash_a"] = _content_hash(decoded_a)
-                        st.session_state["last_upload_a"] = upload_token_a
-
-                uploaded_b = st.file_uploader(
-                    "Upload Code B",
-                    type=["java"],
-                    key="uploader_b",
+                _handle_uploaded_file(
+                    "Upload Code B", "uploader_b", "code_b", "baseline_hash_b", "last_upload_b"
                 )
-                if uploaded_b is not None:
-                    upload_token_b = f"{uploaded_b.name}:{uploaded_b.size}"
-                    if upload_token_b != st.session_state["last_upload_b"]:
-                        decoded_b = uploaded_b.getvalue().decode("utf-8", errors="replace")
-                        st.session_state["code_b"] = decoded_b
-                        st.session_state["baseline_hash_b"] = _content_hash(decoded_b)
-                        st.session_state["last_upload_b"] = upload_token_b
         else:
-            ai_model_by_id, ai_model_labels, ai_model_ids = _extract_model_inventory(ai_health)
-            if ai_health.get("model_loaded") and ai_model_ids:
-                current_ai_model = st.session_state.get("ai_model_selector")
-                if current_ai_model not in ai_model_ids:
-                    st.session_state["ai_model_selector"] = ai_model_ids[0]
-                selected_model_id = st.selectbox(
-                    "Model",
-                    options=ai_model_ids,
-                    key="ai_model_selector",
-                    format_func=lambda mid: ai_model_labels.get(mid, mid),
-                    help="Select the AI plagiarism classifier used for scoring.",
+            selected_model_id, language, ai_ready = _render_model_and_language_controls(
+                ai_health,
+                model_key="ai_model_selector",
+                language_key="ai_language_selector",
+                model_help="Select the AI plagiarism classifier used for scoring.",
+                disabled_model_label=(
+                    "Waiting for API" if not is_green else "No model loaded"
+                ),
+                require_model_loaded=True,
+            )
+            if ai_ready:
+                selected_ai_source = st.selectbox(
+                    "Source",
+                    options=[UPLOAD_SOURCE_LABEL, MANUAL_SOURCE_LABEL, *AI_DEMO_SAMPLES.keys()],
+                    key="ai_source_selector",
+                    on_change=_on_ai_source_change,
                     filter_mode=None,
+                    persist_state="session",
                 )
-                ai_meta = ai_model_by_id.get(selected_model_id) if selected_model_id else None
-                ai_languages = (
-                    ai_meta.get("supported_languages")
-                    if isinstance(ai_meta, dict) and ai_meta.get("supported_languages")
-                    else None
-                ) or ["java"]
-                language = st.selectbox(
-                    "Language",
-                    options=list(dict.fromkeys(ai_languages)) or ["java"],
-                    index=0,
-                    key="ai_language_selector",
-                    format_func=lambda lang: lang.upper() if lang == "cpp" else lang.title(),
-                    help="Calibrated languages for the selected model.",
-                    filter_mode=None,
-                )
-            else:
-                st.selectbox(
-                    "Model",
-                    options=["No model loaded"],
-                    index=0,
-                    disabled=True,
-                    key="ai_model_selector_disabled",
-                    filter_mode=None,
-                )
-                st.selectbox(
-                    "Language",
-                    options=["java"],
-                    index=0,
-                    disabled=True,
-                    key="ai_language_selector_disabled",
-                    format_func=lambda lang: lang.upper() if lang == "cpp" else lang.title(),
-                    filter_mode=None,
-                )
+                if selected_ai_source == UPLOAD_SOURCE_LABEL:
+                    _handle_uploaded_file(
+                        "Upload Code (.java)",
+                        "ai_uploader",
+                        "ai_plagiarism_code",
+                        "ai_baseline_hash",
+                        "ai_last_upload",
+                    )
+                elif selected_ai_source in AI_DEMO_SAMPLES:
+                    sample = AI_DEMO_SAMPLES[selected_ai_source]
+                    st.caption(sample["description"])
+                    st.caption(f"Expected label: **{sample['expected_label']}**")
 
     return detection_mode, language, selected_model_id, is_green, ai_health
 
@@ -816,6 +905,26 @@ def _render_inline_hint(message: str, tone: str = "amber") -> None:
     )
 
 
+def _render_metric_grid(
+    result: dict[str, Any],
+    specs: tuple[dict[str, str], ...],
+    cols_per_row: int = 2,
+) -> None:
+    """Render a grid of baseline KPI metric cards with captions."""
+    with st.container(key="baseline_kpi_grid"):
+        for row_start in range(0, len(specs), cols_per_row):
+            row_cols = st.columns(cols_per_row, gap="medium")
+            for col, spec in zip(row_cols, specs[row_start : row_start + cols_per_row]):
+                val = float(result.get(spec["key"], 0.0))
+                with col:
+                    st.metric(
+                        label=spec["label"],
+                        value=_format_metric_value(val, spec["format"]),
+                        help=spec["tooltip"],
+                    )
+                    st.caption(spec["description"])
+
+
 def _render_kpi_panel(
     kpi_slot: Any,
     result: dict[str, Any],
@@ -825,26 +934,8 @@ def _render_kpi_panel(
     predicted_label = int(result.get("predicted_label", 0))
 
     with kpi_slot.container():
-        _render_verdict_kpi(
-            prob=prob,
-            predicted_label=predicted_label,
-        )
-
-        with st.container(key="baseline_kpi_grid"):
-            for row_start in range(0, len(BASELINE_METRIC_SPECS), 2):
-                row_cols = st.columns(2, gap="medium")
-                for col, spec in zip(
-                    row_cols,
-                    BASELINE_METRIC_SPECS[row_start : row_start + 2],
-                ):
-                    val = float(result.get(spec["key"], 0.0))
-                    with col:
-                        st.metric(
-                            label=spec["label"],
-                            value=_format_metric_value(val, spec["format"]),
-                            help=spec["tooltip"],
-                        )
-                        st.caption(spec["description"])
+        _render_verdict_kpi(prob=prob, predicted_label=predicted_label)
+        _render_metric_grid(result, BASELINE_METRIC_SPECS)
 
 
 def _render_ai_kpi_panel(
@@ -863,18 +954,8 @@ def _render_ai_kpi_panel(
             negative_label="Human Written",
             prob_label="AI Plagiarism Probability",
         )
-
-        with st.container(key="baseline_kpi_grid"):
-            row_cols = st.columns(2, gap="medium")
-            for col, spec in zip(row_cols, AI_BASELINE_METRIC_SPECS):
-                val = float(result.get(spec["key"], 0.0))
-                with col:
-                    st.metric(
-                        label=spec["label"],
-                        value=_format_metric_value(val, spec["format"]),
-                        help=spec["tooltip"],
-                    )
-                    st.caption(spec["description"])
+        _render_metric_grid(result, AI_BASELINE_METRIC_SPECS)
+        st.caption(AI_TRIAGE_DISCLAIMER)
 
 
 def _render_heatmap_png(
@@ -1110,6 +1191,90 @@ def _run_analysis_into_slots(
         _render_unavailable_placeholders(kpi_slot, heatmap_slot, diff_slot)
 
 
+def _render_api_error(
+    error_slot: Any,
+    status_code: int | None,
+    error_detail: Any,
+) -> None:
+    """Render an API or input validation error into an error slot."""
+    with error_slot.container():
+        if status_code == 422:
+            _render_inline_hint(str(error_detail), tone="red")
+        elif status_code == 503:
+            st.error(
+                f"Model service is not ready (HTTP 503): {error_detail}. "
+                "Make sure that the backend loaded the model files."
+            )
+        elif status_code is not None:
+            st.error(f"Backend failed with HTTP {status_code}: {error_detail}")
+        else:
+            st.error(f"Connection to {API_URL} failed: {error_detail}")
+
+
+def _run_ai_analysis_into_slots(
+    submission_code: str,
+    language: str,
+    model_id: str | None,
+    kpi_slot: Any,
+    heatmap_slot: Any,
+) -> None:
+    """Run AI plagiarism prediction if inputs changed and populate KPI and heatmap slots."""
+    if not submission_code.strip():
+        st.session_state["ai_last_predict_key"] = None
+        st.session_state["ai_last_result"] = None
+        st.session_state["ai_cached_heatmap_png"] = None
+        st.session_state["ai_last_error"] = None
+        kpi_slot.caption("Add Code to view metrics.")
+        heatmap_slot.caption("Add Code to view the heatmap.")
+        return
+
+    predict_key = (model_id, language, "balanced", _content_hash(submission_code))
+    if predict_key == st.session_state.get("ai_last_predict_key"):
+        cached_result = st.session_state.get("ai_last_result")
+        if cached_result is not None:
+            _render_ai_kpi_panel(kpi_slot, cached_result)
+            _paint_heatmap_panel(heatmap_slot, st.session_state.get("ai_cached_heatmap_png"))
+            return
+
+    result: dict[str, Any] | None = None
+    status_code: int | None = None
+    error_detail: str | None = None
+    heatmap_png: bytes | None = None
+    with heatmap_slot.spinner("Rendering transition heatmap..."):
+        with kpi_slot.spinner("Evaluating AI plagiarism..."):
+            result, status_code, error_detail = request_ai_plagiarism_prediction(
+                api_url=API_URL,
+                code=submission_code,
+                language=language,
+                operating_mode="balanced",
+                model=model_id,
+            )
+            if result is not None:
+                _render_ai_kpi_panel(kpi_slot, result)
+
+        if result is not None:
+            heatmap_png = _render_heatmap_png(
+                result,
+                matrix_key="transition_matrix",
+                title="AST Transition Matrix Heatmap (P)",
+                colorbar_label="P(next | current)",
+            )
+            _paint_heatmap_panel(heatmap_slot, heatmap_png)
+
+    if result is not None:
+        st.session_state["ai_last_predict_key"] = predict_key
+        st.session_state["ai_last_result"] = result
+        st.session_state["ai_cached_heatmap_png"] = heatmap_png
+        st.session_state["ai_last_error"] = None
+    else:
+        st.session_state["ai_last_predict_key"] = None
+        st.session_state["ai_last_result"] = None
+        st.session_state["ai_cached_heatmap_png"] = None
+        st.session_state["ai_last_error"] = (status_code, error_detail)
+        kpi_slot.caption("Metrics unavailable.")
+        heatmap_slot.caption("Heatmap unavailable.")
+
+
 def _render_pairwise_plagiarism_view(
     language: str,
     model_id: str | None,
@@ -1130,6 +1295,7 @@ def _render_pairwise_plagiarism_view(
                 key="code_a",
                 height=340,
                 on_change=_on_code_edit,
+                persist_state="session",
             )
             hint_slot_a = st.empty()
         with editor_col_b:
@@ -1138,6 +1304,7 @@ def _render_pairwise_plagiarism_view(
                 key="code_b",
                 height=340,
                 on_change=_on_code_edit,
+                persist_state="session",
             )
             hint_slot_b = st.empty()
 
@@ -1192,39 +1359,32 @@ def _render_pairwise_plagiarism_view(
 
     if last_error is not None:
         status_code, error_detail = last_error
-        with error_slot.container():
-            if status_code == 422:
-                _render_inline_hint(str(error_detail), tone="red")
-            elif status_code == 503:
-                st.error(
-                    f"Model service is not ready (HTTP 503): {error_detail}. "
-                    "Make sure that the backend loaded the model files."
-                )
-            elif status_code is not None:
-                st.error(f"Backend failed with HTTP {status_code}: {error_detail}")
-            else:
-                st.error(f"Connection to {API_URL} failed: {error_detail}")
+        _render_api_error(error_slot, status_code, error_detail)
 
 
 def _render_ai_plagiarism_view(
     ai_health: dict[str, Any],
     language: str,
     model_id: str | None,
+    backend_ready: bool,
 ) -> None:
     """Render the AI Plagiarism main view matching Pairwise layout without Code B or Code Diff."""
     ai_model_loaded = bool(ai_health.get("model_loaded"))
+    ai_expander_epoch = int(st.session_state.get("ai_code_inputs_epoch", 0))
 
     code_inputs_expander = st.expander(
         "Code Inputs",
-        expanded=False,
-        key="ai_code_inputs_expander",
+        expanded=bool(st.session_state.get("ai_code_inputs_expanded", False)),
+        key=f"ai_code_inputs_expander_{ai_expander_epoch}",
     )
     with code_inputs_expander:
         submission_code = st.text_area(
-            "Code",
+            "Source Code",
             key="ai_plagiarism_code",
             height=340,
-            disabled=not ai_model_loaded,
+            disabled=not (backend_ready and ai_model_loaded),
+            on_change=_on_ai_code_edit,
+            persist_state="session",
         )
 
     parse_warning_slot = st.empty()
@@ -1238,59 +1398,49 @@ def _render_ai_plagiarism_view(
     with right_col:
         heatmap_slot = st.empty()
 
+    if not backend_ready:
+        st.session_state["ai_last_predict_key"] = None
+        st.session_state["ai_last_result"] = None
+        st.session_state["ai_cached_heatmap_png"] = None
+        st.session_state["ai_last_error"] = None
+        kpi_slot.caption("Waiting for backend API connection...")
+        heatmap_slot.caption("Heatmap unavailable.")
+        return
+
     if not ai_model_loaded:
         kpi_slot.caption("No AI plagiarism model is loaded yet.")
         heatmap_slot.caption("Heatmap unavailable.")
         return
 
-    if not submission_code.strip():
-        kpi_slot.caption("Add Code to view metrics.")
-        heatmap_slot.caption("Add Code to view the heatmap.")
+    _run_ai_analysis_into_slots(
+        submission_code=submission_code,
+        language=language,
+        model_id=model_id,
+        kpi_slot=kpi_slot,
+        heatmap_slot=heatmap_slot,
+    )
+
+    result = st.session_state.get("ai_last_result")
+    last_error = st.session_state.get("ai_last_error")
+
+    if last_error is not None:
+        status_code, error_detail = last_error
+        _render_api_error(error_slot, status_code, error_detail)
         return
-
-    result: dict[str, Any] | None = None
-    status_code: int | None = None
-    error_detail: str | None = None
-    with heatmap_slot.spinner("Rendering transition heatmap..."):
-        with kpi_slot.spinner("Evaluating AI plagiarism..."):
-            result, status_code, error_detail = request_ai_plagiarism_prediction(
-                api_url=API_URL,
-                code=submission_code,
-                language=language,
-                model=model_id,
-            )
-            if result is not None:
-                _render_ai_kpi_panel(kpi_slot, result)
-
-        if result is not None:
-            heatmap_png = _render_heatmap_png(
-                result,
-                matrix_key="transition_matrix",
-                title="AST Transition Matrix Heatmap (P)",
-                colorbar_label="P(next | current)",
-            )
-            _paint_heatmap_panel(heatmap_slot, heatmap_png)
 
     if result is None:
-        kpi_slot.caption("Metrics unavailable.")
-        heatmap_slot.caption("Heatmap unavailable.")
-        with error_slot.container():
-            if status_code == 422:
-                _render_inline_hint(str(error_detail), tone="red")
-            elif status_code == 503:
-                st.error(
-                    f"Model service is not ready (HTTP 503): {error_detail}. "
-                    "Make sure that the backend loaded the model files."
-                )
-            elif status_code is not None:
-                st.error(f"Backend failed with HTTP {status_code}: {error_detail}")
-            else:
-                st.error(f"Connection to {API_URL} failed: {error_detail}")
         return
 
+    hints: list[str] = []
     if bool(result.get("parse_warnings", False)):
+        hints.append("Code: Syntax error found. Partial tree used.")
+    input_note = result.get("input_note")
+    if input_note:
+        hints.append(str(input_note))
+    if hints:
         with parse_warning_slot.container():
-            _render_inline_hint("Code: Syntax error found. Partial tree used.", tone="amber")
+            for hint in hints:
+                _render_inline_hint(hint, tone="amber")
 
 
 def main() -> None:
@@ -1322,6 +1472,7 @@ def main() -> None:
             ai_health=ai_health,
             language=language,
             model_id=model_id,
+            backend_ready=backend_ready,
         )
 
 
