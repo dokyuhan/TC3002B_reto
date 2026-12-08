@@ -1,0 +1,84 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "Quantitative Math & AI: Markov Matrices, CNN, Baseline & NumPy Parity",
+  "description": "Deep tour for Luis (Quantitative Methods) and Adolfo (AI) defense Q&A: unsmoothed Markov transitions, logistic baseline comparison, weighted BCE loss, validation threshold calibration, leave-one-AI-out evaluation, and PyTorch-to-NumPy parity.",
+  "steps": [
+    {
+      "directory": "model_training",
+      "title": "1. Offline Modeling & Evaluation Package",
+      "description": "Situation: `model_training/` contains matrix generation (`data/`), PyTorch CNN (`network/`), training/metrics (`training/`), logistic regression (`baseline.py`), and NumPy export (`export_numpy.py`).\n\nMechanism: A single CLI (`python -m model_training.main <command> --language <lang>`) drives `build-data`, `train`, `evaluate`, and `predict`.\n\nImplication: Keeps experimentation reproducible and completely decoupled from production serving.\n\nGotcha: Paths in `model_training/config.py` default to `java` until `config.configure(language)` is invoked with `--language python`."
+    },
+    {
+      "file": "src/features/markov.py",
+      "line": 28,
+      "title": "2. First-Order Markov Matrix & Zero-Smoothing Choice",
+      "description": "Situation: `sequence_to_transition_matrix` turns a variable-length AST state sequence into a fixed `(K, K)` transition matrix.\n\nMechanism: Counts adjacent state pairs `(arr[:-1], arr[1:])` via `np.add.at` and normalizes each row by its outgoing count, leaving unvisited states as all-zero rows (`where=row_sums > 0.0`) when `smoothing_alpha=0.0`.\n\nImplication: Directly answers Luis's math question—fixed-size representation captures local structural habits (e.g., `if_statement -> return_statement`) regardless of function length while discarding identifier names and long-range order.\n\nGotcha: Unlike the older 12x12 JSD/Frobenius baseline (`alpha = 0.01`), the CNN pipeline intentionally uses `smoothing_alpha = 0.0` so unvisited states remain exact zeros rather than uniform `1/40` background noise."
+    },
+    {
+      "file": "model_training/data/build_matrices.py",
+      "line": 14,
+      "title": "3. Shared Feature Computation for Training Splits",
+      "description": "Situation: `_matrices` and `build_split` convert packed AST token arrays (`offsets`) into `(N, 1, 40, 40)` float32 tensors.\n\nMechanism: Calls `src.features.markov.sequence_to_transition_matrix(..., smoothing_alpha=0.0)`—the exact function `src/inference.py` uses at runtime.\n\nImplication: Guarantees zero feature drift between offline `.npz` caches (`dataset/processed/<lang>/`) and live HTTP predictions.\n\nGotcha: Each sample has 1 channel (`X[:, None]`), unlike pairwise plagiarism tensors that stacked `(P_A, P_B, |P_A - P_B|)` across 3 channels."
+    },
+    {
+      "file": "model_training/data/data_loader.py",
+      "line": 42,
+      "title": "4. Validated Loading & Leave-One-AI-Out Experiment",
+      "description": "Situation: `load_split` enforces finite `[0, 1]` stochastic rows via `validate_features`, while `exclude_sources` filters out specific authors from `train` and `val`.\n\nMechanism: Passing `EXCLUDE_TRAIN_SOURCES = ('qwen',)` trains a copy of the CNN without ever seeing Qwen, then evaluates against all 4 authors on `test`.\n\nImplication: Quantifies generalization limits honestly for Pedro and Luis: holding out an LLM drops its recall by 2–16 points in Java and up to 21 points in Python (Qwen `0.738 -> 0.530`).\n\nGotcha: `exclude_sources` requires the `'source'` key (`human`, `chatgpt`, `deepseek`, `qwen`), which is metadata only and never fed to the CNN."
+    },
+    {
+      "file": "model_training/config.py",
+      "line": 29,
+      "title": "5. Hyperparameters & Why Regularization Was Relaxed",
+      "description": "Situation: `model_training/config.py` centralizes every training, regularization, and architecture setting.\n\nMechanism: Uses `CONV_CHANNELS = (32, 64)`, `HIDDEN_DIM = 128`, `DROPOUT = 0.1`, `WEIGHT_DECAY = 0.0`, `LEARNING_RATE = 1e-3`, `PATIENCE = 10`, and `POS_WEIGHT = 'auto'`.\n\nImplication: Earlier smaller models with `DROPOUT = 0.4` had ~0 train/val gap (underfitting). Increasing capacity and dropping `WEIGHT_DECAY` to `0.0` lifted performance while keeping the train/val balanced-accuracy gap at ~5 points (Java `0.810` vs `0.765`; Python `0.845` vs `0.797`).\n\nGotcha: Always re-export weights after changing `CONV_CHANNELS`, `HIDDEN_DIM`, or `POOL_SIZE`, because saved checkpoints bind their architecture dictionary."
+    },
+    {
+      "file": "model_training/network/cnn_torch.py",
+      "line": 4,
+      "title": "6. Adaptive Pooling, MPS Fallback & Spatial-Locality Caveat",
+      "description": "Situation: `AdaptiveAvgPool2dMPS` wraps `nn.AdaptiveAvgPool2d`, and `AiCodeCNN` defines the 150,145-parameter classifier.\n\nMechanism: On Apple Silicon (`mps`), `AdaptiveAvgPool2d` crashes if spatial dimensions are not divisible by `output_size` (`4`), so `AdaptiveAvgPool2dMPS` falls back to CPU for that op only. `AdaptiveAvgPool2d(4)` maps any `(B, 64, H, W)` feature map to `(B, 64, 4, 4)` (`1024` flattened features).\n\nImplication: Parameter count (`320 + 18,496 + 131,200 + 129 = 150,145`) is invariant to `n_states` (works identically for 12 or 40 states).\n\nGotcha: Be ready for Luis/Adolfo asking *why a CNN on a transition matrix*: rows/columns are ordered by AST frequency, not 2D pixel geometry, so spatial convolution is a heuristic hypothesis rather than true translation-invariant vision."
+    },
+    {
+      "file": "model_training/training/trainer.py",
+      "line": 74,
+      "title": "7. Class-Weighted Loss, Early Stopping & Best-State Restore",
+      "description": "Situation: `fit` runs the epoch loop in `model_training/training/trainer.py`.\n\nMechanism: Computes `BCEWithLogitsLoss(pos_weight=n_human/n_ai)` (`0.527` Java, `0.688` Python) so AI majority skew (66% Java, 59% Python) cannot bias the loss, tracks `val_loss` with `EarlyStopping(patience=10, min_delta=1e-4)`, and restores `best_state` (epoch 38 Java, 40 Python) when stopping.\n\nImplication: Ensures the exported model corresponds to minimum validation loss rather than an overfitted final epoch.\n\nGotcha: `train()` runs `select_threshold` *after* `fit` finishes and restores `best_state`, ensuring thresholds are chosen strictly on validation predictions with dropout disabled."
+    },
+    {
+      "file": "model_training/training/metrics.py",
+      "line": 32,
+      "title": "8. Validation-Only Thresholds & Balanced Accuracy Justification",
+      "description": "Situation: `select_threshold` and `threshold_for_fpr` calibrate the two operating modes strictly on validation data.\n\nMechanism: `select_threshold` sweeps `0.05..0.95` (step `0.01`) for maximum `balanced_accuracy` (tie-break closest to `0.5`, yielding `0.46` Java / `0.52` Python); `threshold_for_fpr` finds the lowest threshold with `FPR <= 0.05` on human validation samples (`0.75` Java / `0.79` Python).\n\nImplication: Directly justifies Luis's metric choice: an 'always AI' dummy gets 65.7% raw accuracy in Java (59.2% Python), whereas `balanced_accuracy` collapses dummies to 0.50; meanwhile `low_fpr` caps test human false alarms at 4.6% (Java) and 4.4% (Python).\n\nGotcha: Changing the decision threshold alters the precision/recall/FPR tradeoff on screen without changing underlying model separability (`ROC-AUC`: `0.849` Java, `0.888` Python)."
+    },
+    {
+      "file": "model_training/baseline.py",
+      "line": 13,
+      "title": "9. Logistic Regression Baseline Comparison",
+      "description": "Situation: `model_training/baseline.py` trains `LogisticRegression(max_iter=3000, class_weight='balanced')` on flattened 1,600-element vectors from the exact same matrices and threshold rule.\n\nMechanism: Evaluates val and test splits and logs `dataset/results/<language>/baseline_metrics.json`.\n\nImplication: Satisfies Luis and Pedro's baseline requirement with complete intellectual honesty: Logistic Regression reaches `0.736` balanced acc / `0.814` AUC in Java (vs CNN `0.762` / `0.849`) and `0.796` / `0.878` in Python (vs CNN `0.801` / `0.888`), showing most predictive signal resides in the 40x40 Markov representation itself while the CNN adds +0.5 to +2.6 balanced-accuracy points.\n\nGotcha: Do not claim the CNN massively outperforms linear baselines—own the small margin upfront as documented in `docs/model_guide.md`."
+    },
+    {
+      "file": "model_training/export_numpy.py",
+      "line": 36,
+      "title": "10. Weight Export, Parity Gate & Metadata Packaging",
+      "description": "Situation: `export_numpy.py` converts `checkpoints/best_<language>.pt` into production files in `models/`.\n\nMechanism: Saves `conv1_w..fc2_b` as `float32` `.npz`, runs both PyTorch and `NumpyCnnClassifier` over the entire test split asserting max probability delta `< 1e-4` (measured `1.1e-5`), computes `low_fpr` threshold on validation, and writes `ai_detector_<language>_metadata.json`.\n\nImplication: Proves mathematically at export time that removing PyTorch from production introduces negligible floating-point drift.\n\nGotcha: Layer keys are mapped by explicit `nn.Sequential` indices (`features.0`, `features.3`, `classifier.2`, `classifier.5`); inserting a layer like `BatchNorm2d` in `cnn_torch.py` breaks those index keys."
+    },
+    {
+      "file": "src/models/cnn_numpy.py",
+      "line": 23,
+      "title": "11. Pure NumPy Convolution & Adaptive Pooling Math",
+      "description": "Situation: `_conv3x3`, `_max_pool2`, and `_adaptive_avg_pool` reimplement PyTorch's exact tensor operations in NumPy.\n\nMechanism: `_conv3x3` zero-pads `(1, 1)` and uses `sliding_window_view` + `np.einsum('nchwij,ocij->nohw', ...)`; `_max_pool2` truncates odd trailing dimensions (`h // 2 * 2`); `_adaptive_avg_pool` computes PyTorch's exact integer bin bounds `(i * h) // size` and `-((-(i + 1) * h) // size)`.\n\nImplication: Demonstrates deep systems understanding—matching PyTorch's overlapping window rule in adaptive average pooling (when e.g. `20` or `6` isn't evenly divisible by `4`) prevents subtle parity mismatches.\n\nGotcha: `predict_proba` casts logits to `float64` before `1 / (1 + np.exp(-logits))` to avoid overflow/precision loss near saturation."
+    },
+    {
+      "file": "model_training/tests/test_numpy_parity.py",
+      "line": 16,
+      "title": "12. Automated PyTorch vs. NumPy Parity Test",
+      "description": "Situation: `test_numpy_forward_matches_torch` validates `AiCodeCNN` vs `NumpyCnnClassifier` across multiple seeds.\n\nMechanism: Exports random-weight PyTorch models via `export_weights`, runs random `(16, 1, 12, 12)` batches through both, and asserts `np.allclose(..., rtol=1e-3, atol=1e-3)`.\n\nImplication: Provides repeatable unit test evidence backing the zero-PyTorch production claim.\n\nGotcha: Guarded by `pytest.importorskip('torch')`, so CI (`uv run pytest`) skips it; run `uv run --group train python -m pytest model_training/tests` locally before exporting new models."
+    },
+    {
+      "file": "docs/model_guide.md",
+      "line": 185,
+      "title": "13. Defense Reference: Limits, Metrics & Expected Questions",
+      "description": "Situation: `docs/model_guide.md` consolidates exact test metrics, confusion matrices, unseen-AI dropoffs, and 20+ anticipated defense questions.\n\nMechanism: Documents key caveats: moderate signal only (17–24% human false alarms in balanced mode), potential temporal confound ('old GitHub human code vs modern LLM f-strings': 1% vs 10–21% in Python), and single-function scope.\n\nImplication: Framing the tool as a probabilistic screening signal—not proof of authorship—protects academic integrity and aligns with Pedro's critical-analysis rubric.\n\nGotcha: Never quote the older 12x12 ConPlag LightGBM metrics (`0.9107` AUC) when presenting this model—cite Java (`0.762` bal acc / `0.849` AUC) and Python (`0.801` bal acc / `0.888` AUC) from `models/ai_detector_*_metadata.json`."
+    }
+  ]
+}

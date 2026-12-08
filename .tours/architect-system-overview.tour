@@ -1,0 +1,70 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "System Overview: Architecture, Separation & Deployment",
+  "description": "Architect-level tour covering how offline PyTorch training separates from lightweight NumPy runtime inference, how dependencies stay isolated, and how the app deploys locally and to Render.",
+  "steps": [
+    {
+      "directory": "src",
+      "title": "1. Runtime Package Boundary",
+      "description": "Situation: The `src/` tree holds all production inference, AST parsing, feature extraction, and FastAPI serving code.\n\nMechanism: It depends only on `numpy`, `tree-sitter`, and `fastapi`—never `torch` or `scikit-learn`.\n\nImplication: Keeps the live app container fast and lightweight while keeping training code isolated in `model_training/`.\n\nGotcha: `README.md` notes an earlier 12x12 pairwise LightGBM plagiarism detector was removed and lives only in git history; the current codebase exclusively serves single-function AI code detection."
+    },
+    {
+      "file": "docs/architecture.mmd",
+      "line": 1,
+      "title": "2. Offline Training vs. Runtime Inference Contract",
+      "description": "Situation: The Mermaid diagram maps the two halves of the system and the three artifacts bridging them.\n\nMechanism: Offline scripts (`scripts/` and `model_training/`) export `state_names`, CNN `weights`, and calibrated `thresholds` into `models/`, which `src/` reads at startup.\n\nImplication: Directly answers Adolfo's architectural separation criterion—training and live serving share AST/Markov code without coupling runtime deployments to PyTorch.\n\nGotcha: If you retrain with a different `n_states` or language grammar, you must re-run `export_numpy.py` so `state_names` and weights stay synchronized."
+    },
+    {
+      "file": "pyproject.toml",
+      "line": 19,
+      "title": "3. Dependency Isolation via uv Groups",
+      "description": "Situation: Lines 19–29 separate runtime dependencies from the optional `train` (`torch`, `scikit-learn`) and `dev` (`pytest`, `ruff`) dependency groups.\n\nMechanism: Production builds run `uv sync --locked --no-dev`, while model training explicitly uses `uv run --group train`, pinning CPU PyTorch wheels on Linux/Windows.\n\nImplication: Explains why the Render free-tier image stays small and avoids CUDA bloat while guaranteeing identical locked versions (`uv.lock`) across teammate machines.\n\nGotcha: Running `uv run pytest` alone skips `model_training/tests/test_numpy_parity.py` via `pytest.importorskip('torch')`; you must pass `--group train` to run the PyTorch parity check."
+    },
+    {
+      "file": "src/vocabulary.py",
+      "line": 5,
+      "title": "4. Shared Language & State-Space Constants",
+      "description": "Situation: `src/vocabulary.py` defines the global constants shared between data generation and live inference.\n\nMechanism: `SUPPORTED_LANGUAGES` locks `java` and `python`, `MODEL_NUM_STATES = 40` sets the 39 top syntax-node types plus `OTHER_STATE`, and `FUNCTION_NODE_TYPES` identifies valid callables.\n\nImplication: Guarantees a single source of truth so the 40x40 matrix geometry never drifts between preprocessing and model loading.\n\nGotcha: Although `MODEL_NUM_STATES` is 40 globally, Java and Python each have their own distinct `state_names` list stored inside `models/ai_detector_<language>_metadata.json`."
+    },
+    {
+      "file": "scripts/build_human_vs_ai.py",
+      "line": 53,
+      "title": "5. Leakage-Controlled Dataset Curation",
+      "description": "Situation: `choose_blocks` partitions the raw `HumanVsAICode` JSONL rows into train (70%), validation (15%), and test (15%) splits.\n\nMechanism: Because the dataset lacks a repository column and adjacent rows often share a repo, it groups `block_size = 50` consecutive rows before assigning entire blocks to one split.\n\nImplication: Directly addresses Pedro's Research Methodology standard on leakage prevention and reproducible seeding (`seed = 42`).\n\nGotcha: Because block boundaries are a heuristic proxy for repo boundaries, mild cross-block leakage from multi-block repositories remains an acknowledged dataset limitation."
+    },
+    {
+      "file": "model_training/network/cnn_torch.py",
+      "line": 15,
+      "title": "6. Lightweight PyTorch CNN Model",
+      "description": "Situation: `AiCodeCNN` is the custom convolutional network trained from scratch on `(1, 40, 40)` Markov matrices.\n\nMechanism: Two 3x3 convolutions (`32 -> 64` channels) feed an adaptive `4x4` average pool (`AdaptiveAvgPool2dMPS`) and two linear layers (`1024 -> 128 -> 1`), totaling 150,145 weights.\n\nImplication: Adaptive pooling decouples weight shapes from matrix size `K`, and 150k parameters train in minutes on CPU/MPS without GPU hardware.\n\nGotcha: A 40x40 Markov matrix lacks natural 2D spatial locality because row/column order comes from token frequency; the logistic baseline scores almost as high, proving most signal lives in the matrix itself."
+    },
+    {
+      "file": "src/models/cnn_numpy.py",
+      "line": 49,
+      "title": "7. Zero-PyTorch Runtime Forward Pass",
+      "description": "Situation: `NumpyCnnClassifier` executes the trained CNN in production using only NumPy.\n\nMechanism: It loads exported `conv1_w..fc2_b` arrays from `.npz` and replicates 3x3 convolution (`sliding_window_view` + `einsum`), 2x2 max pooling, and `4x4` adaptive average pooling.\n\nImplication: Eliminates ~2 GB of PyTorch runtime overhead while matching PyTorch probabilities within `1.1e-5` on the test split.\n\nGotcha: Changing `AiCodeCNN` layer ordering or padding in `cnn_torch.py` will silently break weight keys or numerical parity unless `cnn_numpy.py` and `export_numpy.py` are updated together."
+    },
+    {
+      "file": "Dockerfile",
+      "line": 1,
+      "title": "8. Multi-Stage Container Build",
+      "description": "Situation: The `Dockerfile` separates dependency resolution (`builder`) from the minimal production image (`runtime`).\n\nMechanism: Stage 1 compiles bytecode into `.venv` via `uv sync --locked --no-dev --no-install-project`; Stage 2 copies only `.venv`, `src/`, `ui/`, `models/`, and `entrypoint.sh` onto `python:3.12-slim`.\n\nImplication: Satisfies Adolfo's DevOps/Docker requirement with deterministic builds and keeps raw datasets (`dataset/`) and training scripts out of production.\n\nGotcha: `MODEL_DIR=/app/models` and `PYTHONPATH=/app` are baked into the runtime image, overriding relative repository path lookup unless overridden at runtime."
+    },
+    {
+      "file": "compose.yaml",
+      "line": 1,
+      "title": "9. Multi-Container Local Orchestration",
+      "description": "Situation: `compose.yaml` splits the FastAPI backend (`api:8000`) and Streamlit dashboard (`ui:8501`) into two independent services.\n\nMechanism: The `ui` service sets `API_URL=http://api:8000` and blocks startup using `depends_on: condition: service_healthy`, which polls `GET /health` for `model_loaded is True`.\n\nImplication: Proves strict UI/backend decoupling—Streamlit never imports `src/` and communicates strictly via HTTP.\n\nGotcha: Local Docker Compose uses two containers (`http://api:8000`), whereas Render runs both processes inside one container via `entrypoint.sh`."
+    },
+    {
+      "file": ".github/workflows/ci.yaml",
+      "line": 11,
+      "title": "10. CI Gate & Render Auto-Deploy",
+      "description": "Situation: `.github/workflows/ci.yaml` enforces code quality and test validation on every push or pull request to `main`.\n\nMechanism: Job `validate` runs `ruff check` and `pytest`; only on pushes to `main` that pass does `deploy` trigger `RENDER_DEPLOY_HOOK_URL` (backed by `entrypoint.sh` and `render.yaml`).\n\nImplication: Prevents broken models or API regressions from reaching the live defense demo.\n\nGotcha: `entrypoint.sh` runs Uvicorn on `127.0.0.1:8000`, polls `/health` for 30s, then `exec`s Streamlit on `$PORT`—if models fail to load, the Render healthcheck fails cleanly instead of serving 503s."
+    },
+    {
+      "title": "Architecture Review Summary",
+      "description": "You now have the complete system blueprint linking course constraints to concrete files: `uv` group isolation, shared `src/vocabulary.py` contracts, PyTorch-to-NumPy export parity, decoupled FastAPI + Streamlit, and dual Docker/Render deployment. Next, review the AST fairness tour to defend compiler and dataset integrity decisions."
+    }
+  ]
+}

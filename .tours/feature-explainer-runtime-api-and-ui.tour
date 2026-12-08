@@ -1,0 +1,65 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "Runtime Inference, API, Decoupled UI & Privacy Controls",
+  "description": "Walkthrough of in-memory inference, HTTP error contracts, decoupled Streamlit dashboard, health polling, SHA-256 caching, and GDPR/LFPDPPP privacy posture for live defense demos.",
+  "steps": [
+    {
+      "file": "src/inference.py",
+      "line": 99,
+      "title": "1. Resilient Artifact Resolution & Degraded Startup",
+      "description": "Situation: `resolve_model_dir` and `load_model_bundle` discover `ai_detector_<language>_weights.npz` + metadata pairs at startup.\n\nMechanism: Checks `MODEL_DIR`, then `<repo>/models`, then `/app/models`, catching per-language load errors and returning an empty `ModelBundle` rather than crashing the ASGI process.\n\nImplication: Keeps `GET /health` responsive (`200 OK` with `model_loaded: false`) so Docker healthchecks and Streamlit status indicators diagnose missing weights cleanly.\n\nGotcha: If `MODEL_DIR` points to an empty folder, `/health` still returns HTTP 200—orchestrators must check `payload['model_loaded'] is True`, as `compose.yaml` and `entrypoint.sh` do."
+    },
+    {
+      "file": "src/inference.py",
+      "line": 141,
+      "title": "2. In-Memory Inference & Parity Validation Guards",
+      "description": "Situation: `analyze_code` executes the full parse -> Markov -> CNN -> threshold pipeline strictly in RAM.\n\nMechanism: Dedents Python snippets (supporting methods copied from classes), enforces `callable_count == 1` and non-empty body via `filters.py`, wraps Java bare methods in `class W { ... }`, checks `len(result.states) >= 5`, verifies `FUNCTION_NODE_TYPES[language] in result.states`, and computes `transition_matrix` (`smoothing_alpha=0.0`).\n\nImplication: Zero disk/database persistence satisfies GDPR Art. 5/22 and Mexican `LFPDPPP` minimization rules while returning full explainability data (`transition_matrix`, `state_share`, `ast_tokens`) to the caller.\n\nGotcha: Pasting a class with 1 method (Java) or imports + 1 function (Python) succeeds and sets `input_note = None` because `unit.single_callable_source` isolates only the function body—identical to bare-function scoring."
+    },
+    {
+      "file": "src/api/main.py",
+      "line": 57,
+      "title": "3. FastAPI Lifespan & OpenAPI Schema Contract",
+      "description": "Situation: `lifespan` initializes `app.state.bundle` once on startup and clears it on shutdown, with Pydantic models defining `/health` and `/predict`.\n\nMechanism: `PredictRequest` validates `language` (`'java' | 'python'`) and `operating_mode` (`'balanced' | 'low_fpr'`) via `Literal`, while `CORS` middleware allows decoupled clients.\n\nImplication: Avoids reloading `.npz` weights per request and gives automatic OpenAPI validation (unsupported languages like `'cpp'` fail with HTTP 422 before reaching inference).\n\nGotcha: Tests overwrite `MODEL_DIR` via `monkeypatch` before entering `with TestClient(app)` so `lifespan` loads synthetic or repo models per test case."
+    },
+    {
+      "file": "src/api/main.py",
+      "line": 88,
+      "title": "4. Health Probe & Predict HTTP Error Mapping",
+      "description": "Situation: `health` and `predict` expose the REST contract over `/health` and `/predict`.\n\nMechanism: `predict` translates `ModelNotLoadedError` into `HTTP 503` (service unavailable) and `InvalidInputError` (blank input, empty stub, multiple functions, `< 5` AST states, wrong language) into `HTTP 422` with user-actionable messages.\n\nImplication: Separates infrastructure failures (`503`) from domain/input validation errors (`422`) so the frontend displays clear warnings rather than generic crash banners.\n\nGotcha: Partial syntax errors do NOT raise 422 as long as `>= 5` valid AST states and the function node are recovered; instead they return `200` with `parse_warnings=True` and a yellow `input_note`."
+    },
+    {
+      "file": "ui/app.py",
+      "line": 1,
+      "title": "5. Strictly Decoupled UI & Ethical Disclaimer",
+      "description": "Situation: `ui/app.py` implements the Streamlit frontend without importing anything from `src/`.\n\nMechanism: Communicates solely over HTTP (`httpx`) to `API_URL`, exposes `MODE_HELP` explaining `Balanced` vs `Fewer false alarms`, and displays `DISCLAIMER` clarifying that structural scores are statistical signals, not proof of authorship.\n\nImplication: Satisfies both Adolfo's microservice-style separation and Pedro's GDPR Art. 22 / ethical requirement against fully automated academic sanctions.\n\nGotcha: Relative import fallback (`try: from ui.samples ... except ImportError: from samples ...`) lets `streamlit run ui/app.py` work regardless of working directory."
+    },
+    {
+      "file": "ui/app.py",
+      "line": 268,
+      "title": "6. Non-Blocking Backend Health Polling Fragment",
+      "description": "Situation: `_poll_api_status_until_ready` uses `@st.fragment(run_every=3)` when the API is still booting.\n\nMechanism: Polls `GET /health` every 3 seconds and triggers `st.rerun()` as soon as `is_green` (`status == 'ok'` and `model_loaded`) turns true, revealing calibrated `supported_languages`.\n\nImplication: Prevents cold-start failures on Render or local two-terminal launches from leaving the UI stuck in an error state.\n\nGotcha: `_render_api_status_row` escapes the health error string with `html.escape(..., quote=True)` before embedding it in the HTML status-dot tooltip."
+    },
+    {
+      "file": "ui/app.py",
+      "line": 408,
+      "title": "7. SHA-256 Request Caching & 40x40 Heatmap Rendering",
+      "description": "Situation: `_analyze` and `_heatmap_png` handle prediction state and structural visualization.\n\nMechanism: Hashing `language|operating_mode|code` into `last_analysis_key` skips duplicate `POST /predict` calls across Streamlit reruns; switching mode or editing code invalidates the hash (`_on_code_edit` also switches back to `Paste code`). `render_transition_heatmap` plots the exact 40x40 matrix sent to the CNN.\n\nImplication: Gives professors visual explainability during live demo Q&A (showing which structural transitions fired) while keeping UI interactions snappy.\n\nGotcha: Note that `matplotlib.use('Agg')` is set at import time and `plt.close(fig)` runs after writing PNG bytes to `io.BytesIO`, preventing memory leaks across repeated live demo runs."
+    },
+    {
+      "file": "ui/samples.py",
+      "line": 12,
+      "title": "8. Static 4-Way Test-Split Demo Presets",
+      "description": "Situation: `DEMO_SAMPLES` embeds 4 versions of the same Java (`getRemainingPath`) and Python (`validate_unique`) function: `Human`, `ChatGPT`, `DeepSeek`, and `Qwen`.\n\nMechanism: All 8 snippets come from the unseen `HumanVsAICode` test split and are stored as static strings so the runtime container never accesses `dataset/`.\n\nImplication: Enables instant, fair A/B comparison during the 8-minute defense demo without manual copy-pasting.\n\nGotcha: As the module docstring warns, the detector is ~76–80% balanced accuracy—some demo samples can still be misclassified depending on `Balanced` vs `Fewer false alarms`, which is a feature for honest demonstration."
+    },
+    {
+      "file": "tests/test_api.py",
+      "line": 241,
+      "title": "9. End-to-End API Contract & Invariance Tests",
+      "description": "Situation: `tests/test_api.py` (lines 241–487) tests real exported models (`models/`), synthetic bundles, invariance, and error codes.\n\nMechanism: Verifies comments, whitespace, Python docstrings, class indentation, surrounding imports, and single-method class wrappers do not change `ai_probability`, while stubs, multi-method files, `< 5` AST tokens, wrong languages, and missing artifacts return exact 422/503 responses.\n\nImplication: Provides executable proof of every input rule and privacy/invariance claim before the committee.\n\nGotcha: `test_real_exported_models_serve_predictions` tests both committed Java and Python `.npz` weights under `models/`, ensuring the production artifacts actually load and score cleanly."
+    },
+    {
+      "title": "Live Demo & Runtime Defense Summary",
+      "description": "Before the Dec 5 defense: (1) Demo both `Balanced` and `Fewer false alarms` sensitivity modes on `ui/samples.py` to explain false-positive control. (2) Point to the 40x40 transition heatmap and `AST Structural Tokens` metric to show structural explainability. (3) Cite zero disk retention in `src/inference.py` and the `DISCLAIMER` in `ui/app.py` for GDPR/LFPDPPP compliance."
+    }
+  ]
+}

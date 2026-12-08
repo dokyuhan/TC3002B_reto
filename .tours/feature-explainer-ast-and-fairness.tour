@@ -1,0 +1,70 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "Compilers & Research Rigor: AST Vocabulary, Shortcuts & Splits",
+  "description": "Deep walkthrough of Tree-sitter AST tokenization, wrapper/comment/docstring removal, single-function fairness filters shared between training and inference, and block-level leakage control.",
+  "steps": [
+    {
+      "directory": "src/preprocessing",
+      "title": "1. Preprocessing & Fairness Package",
+      "description": "Situation: `src/preprocessing/` houses `normalizer.py`, `parser.py`, and `filters.py`.\n\nMechanism: Both `scripts/build_human_vs_ai.py` (offline) and `src/inference.py` (live API) import from this exact package.\n\nImplication: Eliminates training-serving skew—every rule used to clean `HumanVsAICode` applies identically to code pasted in the Streamlit UI.\n\nGotcha: Never duplicate AST parsing or stub-detection logic inside `model_training/` or `ui/`; modifying rules here impacts both training reproducibility and live validation."
+    },
+    {
+      "file": "src/vocabulary.py",
+      "line": 8,
+      "title": "2. Why 40 Language-Specific States Beat 12",
+      "description": "Situation: `MODEL_NUM_STATES = 40` keeps the 39 most frequent syntax-node types per language plus `OTHER_STATE = 'OTHER'`.\n\nMechanism: Instead of collapsing code into 12 hand-crafted buckets (`IF`, `LOOP`, `CALL`), Tree-sitter's native node types preserve fine-grained grammar habits (`method_invocation` vs `call`, `enhanced_for_statement`, `list_comprehension`).\n\nImplication: Switching from 12 to 40 states raised balanced accuracy by 3–4 points (0.747 -> 0.783 on initial Java; 0.771 -> 0.801 on Python) and cut human false positives by 4–6 points.\n\nGotcha: Because Java and Python grammars differ, the 40-state vocabulary is NOT shared across languages; rare Java loops like `for_statement` and `while_statement` fall into `OTHER` when outside the top 39."
+    },
+    {
+      "file": "src/preprocessing/normalizer.py",
+      "line": 10,
+      "title": "3. Non-Destructive Byte & Whitespace Normalization",
+      "description": "Situation: `normalize_source` prepares raw text before Tree-sitter parses bytes.\n\nMechanism: It strips UTF-8 BOM (`\\ufeff`), converts non-breaking spaces (`\\xa0`) to regular spaces, normalizes `\\r\\n` and `\\r` to `\\n`, and rejects unsupported languages.\n\nImplication: Prevents invisible copy-paste artifacts from web editors or PDFs from triggering false syntax errors.\n\nGotcha: Whitespace indentation itself is intentionally preserved because Python grammar relies on indentation for block structure."
+    },
+    {
+      "file": "src/preprocessing/parser.py",
+      "line": 16,
+      "title": "4. Stripping Comments & Structural Wrapper Nodes",
+      "description": "Situation: `COMMENT_NODES` and `SKIP_WRAPPER_NODES` filter out non-semantic tokens during AST traversal.\n\nMechanism: Comments (`comment`, `line_comment`, `block_comment`) are pruned entirely (along with their subtrees), while container/layout wrappers (`block`, `argument_list`, `parenthesized_expression`, `string_content`) are skipped without pruning their children.\n\nImplication: Forces the model to ignore variable names, comments, and formatting—directly blocking trivial lexical shortcuts.\n\nGotcha: Pruning `COMMENT_NODES` skips the subtree (`continue` before pushing children), whereas `SKIP_WRAPPER_NODES` still pushes children onto the stack so nested statements inside `block` are captured."
+    },
+    {
+      "file": "src/preprocessing/parser.py",
+      "line": 117,
+      "title": "5. Stripping Python Docstrings as a Dataset Shortcut",
+      "description": "Situation: `_is_docstring_statement` identifies standalone Python string expressions (`expression_statement` with 1 `string` child).\n\nMechanism: In `parse_to_node_types` (line 167), Python docstring statements are pruned from the AST sequence.\n\nImplication: In `HumanVsAICode`, 19–51% of AI Python outputs include docstrings compared to only 2.5% of human functions; skipping them prevents the CNN from trivially detecting docstring presence.\n\nGotcha: Any bare string literal statement inside a Python function body is treated identically as a docstring and skipped."
+    },
+    {
+      "file": "src/preprocessing/parser.py",
+      "line": 133,
+      "title": "6. Iterative Traversal & Partial-Tree Error Recovery",
+      "description": "Situation: `parse_to_node_types` walks the Tree-sitter CST/AST using an explicit `stack` instead of recursion.\n\nMechanism: Named nodes are emitted in pre-order (using `reversed(node.children)`), unnamed punctuation tokens (`not node.is_named`) are ignored, and `ERROR` / `is_missing` nodes increment `error_count` while still traversing recoverable children.\n\nImplication: Avoids Python recursion depth crashes on deep expressions and enables graceful degraded scoring with `parse_warnings=True` when pasted snippets have minor syntax errors.\n\nGotcha: Pasting Python code while Java is selected still produces a partial tree with `ERROR` nodes; downstream validation in `src/inference.py` catches this via `FUNCTION_NODE_TYPES` and `MIN_AST_STATES`."
+    },
+    {
+      "file": "src/preprocessing/filters.py",
+      "line": 87,
+      "title": "7. Java Single-Method Wrapping & Helper-Method Shortcut Removal",
+      "description": "Situation: `inspect_java_single_unit` validates Java inputs using Tree-sitter rather than fragile regexes.\n\nMechanism: If no top-level type or `package`/`import` header is present, it wraps bare methods in `class W {\\n...\\n}` so `tree-sitter-java` parses a valid compilation unit, counts all `CALLABLE_NODES`, and extracts `single_callable_source`.\n\nImplication: Crucial research finding—allowing multi-method Java snippets inflated balanced accuracy to 0.783 because LLMs frequently generate extra helper methods while human samples rarely do. Enforcing `callable_count == 1` removed that shortcut.\n\nGotcha: Anonymous inner classes (e.g., `new Runnable() { public void run() ... }`) contain a nested `method_declaration`, so `_iter_callables` counts `callable_count == 2` and rejects them."
+    },
+    {
+      "file": "src/preprocessing/filters.py",
+      "line": 139,
+      "title": "8. Python Stub Filtering & Top-Level Clutter Checks",
+      "description": "Situation: `_is_python_stub_statement` and `inspect_python_single_unit` enforce parity on Python inputs.\n\nMechanism: Functions whose body contains only comments, `pass`, `...`, strings, or `raise NotImplementedError` fail `has_empty_body`; `is_single_top_level_function` checks that the sole top-level node is a (possibly decorated) `function_definition`.\n\nImplication: Removes two major dataset artifacts: ~35% of Qwen Java outputs were empty stubs, and 38–43% of ChatGPT/DeepSeek Python answers prepended `import` statements.\n\nGotcha: Notice the training-vs-app distinction: `build_human_vs_ai.py` drops Python samples with imports (`is_single_function`), whereas `src/inference.py` allows a single function accompanied by imports/class wrapper and extracts ONLY `single_callable_source` so extra context cannot bias the score."
+    },
+    {
+      "file": "scripts/build_human_vs_ai.py",
+      "line": 53,
+      "title": "9. Block-Level Splits & Train-Only Vocabulary Fitting",
+      "description": "Situation: `build()` orchestrates sampling ~20,000 raw rows per language into `dataset/preprocessed/human_vs_ai_<language>_sequences.npz`.\n\nMechanism: `choose_blocks` assigns entire `block_size = 50` row chunks to train/val/test before filtering (`program_node_types`), and `choose_state_names` computes the top 39 AST node frequencies strictly on `data['train']['types']`.\n\nImplication: Prevents two subtle forms of data leakage: same-repository row proximity across splits and test-set vocabulary peeking.\n\nGotcha: DeepSeek is under-represented in Python (3,857 train vs 8,132 ChatGPT) because most DeepSeek Python generations included imports or classes and were filtered out equally by `is_single_function`."
+    },
+    {
+      "file": "tests/test_filters.py",
+      "line": 63,
+      "title": "10. Unit Proof of AST Fairness Rules",
+      "description": "Situation: `tests/test_filters.py` pins the exact edge cases of `inspect_java_single_unit` and `inspect_python_single_unit`.\n\nMechanism: Verifies `single_callable_source` strips outer class/import wrappers, string literals like `\"/*\"` do not trigger false comment-stub detection, and multi-method or anonymous-class snippets report `callable_count == 2`.\n\nImplication: Gives concrete test evidence during committee Q&A that AST inspection handles edge cases deterministically without regex fragility.\n\nGotcha: Always run `uv run pytest` after touching `filters.py` or `parser.py` because both training dataset builders and live HTTP validation depend on these exact semantics."
+    },
+    {
+      "title": "Compilers & Research Rigor Summary",
+      "description": "Key defense takeaways: (1) Comments, formatting, identifiers, and Python docstrings never reach the model. (2) Single-callable and non-stub rules are shared from `src/preprocessing/filters.py` across dataset curation and live inference to eliminate shortcuts. (3) Block-based splitting (`block_size = 50`) and train-only vocabulary selection guard against leakage."
+    }
+  ]
+}
